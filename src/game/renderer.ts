@@ -273,7 +273,7 @@ export function drawEnemies(container: PIXI.Container, state: GameState, enemyGr
       const r = e.width / 2;
       // 원소 변종: 바깥 글로우 링으로 원소 티내기
       const isElemental = e.type === 'fire' || e.type === 'water' || e.type === 'earth'
-        || e.type === 'light' || e.type === 'electric' || e.type === 'dark';
+        || e.type === 'light' || e.type === 'electric' || e.type === 'dark' || e.type === 'wood';
       if (isElemental) {
         g.beginFill(e.color, 0.25);
         g.drawCircle(0, 0, r + 3);
@@ -3344,12 +3344,9 @@ export function drawWeaponEffects(container: PIXI.Container, state: GameState, e
 }
 
 export function updateCamera(state: GameState) {
-  state.cameraX = state.player.x - CANVAS_W / 2;
-  state.cameraY = state.player.y - CANVAS_H / 2;
-
-  // Clamp
-  state.cameraX = Math.max(0, Math.min(WORLD_W - CANVAS_W, state.cameraX));
-  state.cameraY = Math.max(0, Math.min(WORLD_H - CANVAS_H, state.cameraY));
+  // 세로 방어전: 전장 전체를 한 장으로 그리므로 카메라는 고정. 확대/축소는 엔진의 applyView가 처리.
+  state.cameraX = 0;
+  state.cameraY = 0;
 
   // Screen shake
   if (state.shakeFrames > 0) {

@@ -1,32 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { GameEngine } from './engine';
-import { LevelEvent, LevelEventResolution, SkillId, PlayerState } from './types';
+import { LevelEvent, LevelEventResolution, SkillId, PlayerState, ElementType, COMBO_NAMES, comboIdOf, PouchItem, isElementItem } from './types';
 import { LevelUpOverlay } from './levelup/LevelUpOverlay';
 import { unlockAudio, getAudioContext } from '../sound/context';
 import { getHighScore } from '../storage';
 
-// ── 라이트 테마 토큰 ──
-const C = {
-  panelBg: '#FFFFFF',
-  panelBorder: '#E2E8F0',
-  panelShadow: '0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.06)',
-  textPri: '#0F172A',
-  textSec: '#475569',
-  textMuted: '#94A3B8',
-  accentGold: '#D97706',
-  accentCyan: '#0891B2',
-  keyBg: '#F1F5F9',
+// 세로 방어전: 화면 틀은 9:16 한 장. 설계 기준 폭 540 — 실제 폭에 맞춰 u 배율로 키운다.
+const DESIGN_W = 540;
+const ASPECT = 9 / 16;
+
+const ELEMENT_CSS: Record<PouchItem, string> = {
+  '빛': '#facc15', '암흑': '#7c3aed', '흙': '#a16207', '불': '#ef4444', '물': '#3b82f6', '전기': '#a78bfa',
+  '나무': '#15803d', '세기': '#dc2626', '속도': '#0891b2', '탄수': '#475569', '크기': '#ea580c', '효과': '#c026d3',
 };
-
-const CANVAS_W = 960;
-const CANVAS_H = 540;
-const SIDEBAR_W = 220;
-
-// Total layout footprint: 220 + 14 + 960 + 14 + 220 = 1428 wide, ~540 tall.
-// Below this size we scale the whole layout uniformly so it stays playable on phone landscape.
-const LAYOUT_W = 1428;
-const LAYOUT_H = 540;
-const LAYOUT_PADDING = 24;
+/** 주머니 칸에 적는 짧은 글자 */
+const ITEM_LABEL: Record<PouchItem, string> = {
+  '빛': '빛', '암흑': '암흑', '흙': '흙', '불': '불', '물': '물', '전기': '전기',
+  '나무': '나무', '세기': '세기', '속도': '속도', '탄수': '탄+1', '크기': '크기', '효과': '효과',
+};
 
 const SKILL_META: { id: SkillId; key: string; symbol: string; name: string; color: string }[] = [
   { id: 'water_tidal',     key: '1', symbol: '💧', name: '대해일',   color: '#2563eb' },
@@ -45,14 +36,17 @@ export default function SurvivorsGame() {
   const [hasStarted, setHasStarted] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
-  const [scale, setScale] = useState(1);
+  const [size, setSize] = useState({ w: 360, h: 640 });
+  const [devMode] = useState(() => new URLSearchParams(window.location.search).get('test') === '1');
 
-  // Auto-scale the whole layout to fit any landscape viewport (desktop + phone landscape).
+  // 화면에 꽉 차는 9:16 틀 크기 계산
   useEffect(() => {
     const update = () => {
-      const sx = (window.innerWidth - LAYOUT_PADDING) / LAYOUT_W;
-      const sy = (window.innerHeight - LAYOUT_PADDING) / LAYOUT_H;
-      setScale(Math.min(1, sx, sy));
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      // 테스트 모드면 화면 옆에 테스트 버튼 자리를 남긴다
+      const w = Math.floor(Math.min(vw - (devMode ? TEST_PANEL_W + 12 : 0), vh * ASPECT));
+      setSize({ w, h: Math.floor(w / ASPECT) });
     };
     update();
     window.addEventListener('resize', update);
@@ -61,7 +55,7 @@ export default function SurvivorsGame() {
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
     };
-  }, []);
+  }, [devMode]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -69,8 +63,6 @@ export default function SurvivorsGame() {
 
     // Dev mode opens a hidden test panel + cheats (skill unlock, weapon fill, boss spawn).
     // Activated by ?test=1 — kept available in production for the developer's own use.
-    const devMode = new URLSearchParams(window.location.search).get('test') === '1';
-
     let engine: GameEngine;
     try {
       engine = new GameEngine({ devMode });
@@ -81,6 +73,7 @@ export default function SurvivorsGame() {
       return;
     }
     engineRef.current = engine;
+    if (import.meta.env.DEV) (window as unknown as { __eng?: GameEngine }).__eng = engine;
     engine.onLevelEvent = (event) => setPendingEvent(event);
     engine.onUserPauseChange = (p) => setPaused(p);
     // Start paused — the start screen overlay will resume the game on first click.
@@ -155,340 +148,470 @@ export default function SurvivorsGame() {
   const mins = Math.floor(frameCount / 60 / 60);
   const secs = Math.floor(frameCount / 60) % 60;
   const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
+  const u = size.w / DESIGN_W;
+  const playing = hasStarted && !initError && !(eng?.state.gameOver ?? false);
 
   return (
     <div style={{
       width: '100%',
-      minHeight: '100vh',
+      height: '100dvh',
       display: 'flex',
       justifyContent: 'center',
       alignItems: 'center',
-      padding: '12px',
-      boxSizing: 'border-box',
+      background: '#0F172A',
       fontFamily: 'Inter, "Segoe UI", system-ui, sans-serif',
       overflow: 'hidden',
     }}>
-      <div style={{
-        display: 'flex',
-        gap: 14,
-        alignItems: 'stretch',
-        transform: `scale(${scale})`,
-        transformOrigin: 'center center',
-        transition: 'transform 0.15s ease-out',
-      }}>
-        {/* ── 좌측 사이드바: 스킬 콘솔 (캔버스 높이와 매칭) ── */}
-        <SkillSidebar
-          player={player}
-          onFire={(id) => engineRef.current?.fireSkill(id)}
-        />
+      <div
+        ref={containerRef}
+        style={{
+          width: size.w,
+          height: size.h,
+          position: 'relative',
+          overflow: 'hidden',
+          background: '#FAFBFC',
+          flexShrink: 0,
+          touchAction: 'none',
+          userSelect: 'none',
+          WebkitUserSelect: 'none',
+        }}
+      >
+        {playing && player && eng && (
+          <Hud
+            u={u}
+            player={player}
+            wave={wave}
+            timeStr={timeStr}
+            zoomedOut={eng.isZoomedOut()}
+            snipeCharges={eng.snipeCharges}
+            slotPulse={eng.slotPulse}
+            pouch={eng.pouch}
+            buffs={eng.playerBuffs}
+            selected={eng.selected}
+            notice={eng.notice}
+            onSelect={(i) => eng.selectPouch(i)}
+            onEquip={() => eng.equipSelected()}
+            onZoom={() => eng.toggleZoom()}
+            onFire={(id) => eng.fireSkill(id)}
+            onPause={() => eng.setUserPaused(true)}
+          />
+        )}
+        <LevelUpOverlay event={pendingEvent} onResolve={handleResolve} />
+        {!hasStarted && !initError && (
+          <StartOverlay
+            onStart={() => {
+              setHasStarted(true);
+              engineRef.current?.setUserPaused(false);
+            }}
+          />
+        )}
+        {hasStarted && paused && !pendingEvent && (
+          <PauseOverlay onResume={() => engineRef.current?.setUserPaused(false)} />
+        )}
+        {initError && <InitErrorOverlay message={initError} />}
+      </div>
+      {devMode && eng && <TestPanel eng={eng} />}
+    </div>
+  );
+}
 
-        {/* ── 중앙: 게임 캔버스 ── */}
-        <div
-          ref={containerRef}
+// ═══════════════════════════════════════════════════════════
+//  테스트 패널 (?test=1) — 게임 화면 밖 오른쪽에 붙는다
+// ═══════════════════════════════════════════════════════════
+const TEST_PANEL_W = 196;
+const TEST_ELEMENTS: ElementType[] = ['물', '불', '전기', '빛', '흙', '암흑'];
+const TEST_ITEMS: PouchItem[] = ['나무', '세기', '속도', '탄수', '크기', '효과'];
+
+function TestPanel({ eng }: { eng: GameEngine }) {
+  const btn = (extra?: React.CSSProperties): React.CSSProperties => ({
+    padding: '8px 6px', fontSize: 12, fontWeight: 800, borderRadius: 8, cursor: 'pointer',
+    border: '1px solid #475569', background: '#1E293B', color: '#F1F5F9', ...extra,
+  });
+  const toggle = (on: boolean): React.CSSProperties => btn({
+    background: on ? '#16A34A' : '#1E293B', borderColor: on ? '#22C55E' : '#475569', textAlign: 'left',
+  });
+  const title: React.CSSProperties = { fontSize: 11, fontWeight: 800, color: '#94A3B8', letterSpacing: 1, marginTop: 6 };
+  const grid2: React.CSSProperties = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 };
+  return (
+    <aside style={{
+      width: TEST_PANEL_W, marginLeft: 12, alignSelf: 'stretch', overflowY: 'auto', boxSizing: 'border-box',
+      padding: 10, display: 'flex', flexDirection: 'column', gap: 6,
+      background: '#0B1220', borderLeft: '1px solid #334155', color: '#F1F5F9',
+    }}>
+      <div style={{ fontSize: 14, fontWeight: 900 }}>테스트</div>
+
+      <div style={title}>주머니에 원소 넣기</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+        {TEST_ELEMENTS.map((el) => (
+          <button key={el} type="button" onClick={() => eng.devAddElement(el)}
+            style={btn({ background: ELEMENT_CSS[el], borderColor: '#0F172A', textShadow: '0 1px 2px rgba(0,0,0,0.7)' })}>
+            {el}
+          </button>
+        ))}
+      </div>
+
+      <div style={title}>주머니에 나무·강화 넣기</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+        {TEST_ITEMS.map((it) => (
+          <button key={it} type="button" onClick={() => eng.devAddElement(it)}
+            style={btn({ background: ELEMENT_CSS[it], borderColor: '#0F172A', textShadow: '0 1px 2px rgba(0,0,0,0.7)' })}>
+            {ITEM_LABEL[it]}
+          </button>
+        ))}
+      </div>
+
+      <div style={title}>비우기</div>
+      <div style={grid2}>
+        <button type="button" style={btn()} onClick={() => eng.devClearPouch()}>주머니</button>
+        <button type="button" style={btn()} onClick={() => eng.devClearSlots()}>내 무기·강화</button>
+      </div>
+      <button type="button" style={btn()} onClick={() => eng.devClearInstalls()}>설치물·벽 전부 지우기</button>
+
+      <div style={title}>적</div>
+      <div style={grid2}>
+        <button type="button" style={btn()} onClick={() => eng.devSpawnPack()}>무리 소환</button>
+        <button type="button" style={btn()} onClick={() => eng.devKillAllEnemies()}>전부 지우기</button>
+        <button type="button" style={btn()} onClick={() => eng.devSpawnNextBoss()}>보스 소환</button>
+        <button type="button" style={btn()} onClick={() => eng.devKillAllBosses()}>보스 잡기</button>
+      </div>
+
+      <div style={title}>켜고 끄기</div>
+      <button type="button" aria-pressed={eng.devSpawning} style={toggle(eng.devSpawning)}
+        onClick={() => { eng.devSpawning = !eng.devSpawning; }}>
+        {eng.devSpawning ? '● 적이 계속 나옴' : '○ 적 안 나옴'}
+      </button>
+      <button type="button" aria-pressed={eng.devCollect} style={toggle(eng.devCollect)}
+        onClick={() => { eng.devCollect = !eng.devCollect; }}>
+        {eng.devCollect ? '● 잡으면 원소 얻음' : '○ 잡아도 원소 안 얻음'}
+      </button>
+      <button type="button" aria-pressed={eng.devInvincible} style={toggle(eng.devInvincible)}
+        onClick={() => { eng.devInvincible = !eng.devInvincible; }}>
+        {eng.devInvincible ? '● 체력 안 깎임' : '○ 체력 깎임'}
+      </button>
+
+      <div style={title}>기타</div>
+      <div style={grid2}>
+        <button type="button" style={btn()} onClick={() => eng.devLevelUp()}>레벨업</button>
+        <button type="button" style={btn()} onClick={() => eng.toggleZoom()}>확대/축소</button>
+      </div>
+      <div style={{ fontSize: 11, color: '#64748B', lineHeight: 1.5, marginTop: 4 }}>
+        필살기 6개는 처음부터 열려 있어요 (1~6 키).
+      </div>
+    </aside>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+//  HUD (캔버스 위에 얹는 표시/버튼) — 설계 폭 540 기준, u 배율
+// ═══════════════════════════════════════════════════════════
+function Hud({ u, player, wave, timeStr, zoomedOut, snipeCharges, slotPulse, pouch, buffs, selected, notice, onZoom, onFire, onPause, onSelect, onEquip }: {
+  u: number;
+  player: PlayerState;
+  wave: number;
+  timeStr: string;
+  zoomedOut: boolean;
+  snipeCharges: number;
+  slotPulse: number;
+  pouch: PouchItem[];
+  buffs: { dmg: number; spd: number; multi: number };
+  selected: number | null;
+  notice: string;
+  onZoom: () => void;
+  onFire: (id: SkillId) => void;
+  onPause: () => void;
+  onSelect: (i: number) => void;
+  onEquip: () => void;
+}) {
+  const hpRatio = Math.max(0, player.hp / player.maxHp);
+  const xpRatio = Math.min(1, player.xp / player.xpToNext);
+  const hpColor = hpRatio > 0.5 ? '#22c55e' : hpRatio > 0.25 ? '#f59e0b' : '#ef4444';
+  const elements = player.weaponSlots[0].elements;
+  const filled = elements.filter((e): e is ElementType => e !== null);
+  const weaponName = filled.length > 0 ? (COMBO_NAMES[comboIdOf(filled) ?? ''] ?? '') : '기본탄';
+  const unlockedSkills = SKILL_META.filter((m) => player.skills[m.id].unlocked);
+  const readyCount = unlockedSkills.filter((m) => player.skills[m.id].cooldown <= 0).length;
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const picking = selected !== null && pouch[selected] !== undefined;
+  const pickedEl = picking ? pouch[selected as number] : null;
+  // 고른 것에 따라: 무기칸에 넣으면 뭐가 되는지 + 아래 안내 두 줄
+  let equipPreview = '';
+  let canEquipKind = false;
+  let hint1 = '원소를 눌러서', hint2 = '고르세요';
+  if (pickedEl) {
+    if (isElementItem(pickedEl)) {
+      const next = elements.includes(null) ? [...filled, pickedEl] : [filled[1], filled[2], pickedEl];
+      equipPreview = `내 무기에 넣기 → ${COMBO_NAMES[comboIdOf(next) ?? ''] ?? ''}`;
+      canEquipKind = true;
+      hint1 = '전장 누르면 설치 (끌면 방향)'; hint2 = '무기칸 누르면 장착';
+    } else if (pickedEl === '나무') {
+      hint1 = '전장 누르면 벽 (끌면 방향)'; hint2 = '있는 벽에 던지면 길어짐';
+    } else if (pickedEl === '속도' || pickedEl === '탄수') {
+      equipPreview = `내 무기 강화: ${pickedEl === '탄수' ? '탄 +1발' : '더 빨리 쏨'}`;
+      canEquipKind = true;
+      hint1 = '무기칸을 누르면'; hint2 = '내 무기가 강화돼요';
+    } else if (pickedEl === '세기') {
+      equipPreview = '내 무기 강화: 더 세게';
+      canEquipKind = true;
+      hint1 = '설치물·벽에 던지거나'; hint2 = '무기칸을 누르세요';
+    } else {
+      hint1 = pickedEl === '크기' ? '장판 설치물·벽에 던지면' : '설치물에 던지면';
+      hint2 = pickedEl === '크기' ? '더 넓어져요' : '더 세게 끌고 늦춰요';
+    }
+  }
+  const buffText = [buffs.dmg ? `세기${buffs.dmg}` : '', buffs.spd ? `속도${buffs.spd}` : '', buffs.multi ? `탄+${buffs.multi}` : ''].filter(Boolean).join(' ');
+  // 버튼을 누를 때 캔버스로 입력이 새지 않게 막는다 (톡=쏘기 방지)
+  const stop = (e: React.PointerEvent) => e.stopPropagation();
+  const panel: React.CSSProperties = {
+    background: 'rgba(255,255,255,0.94)',
+    border: `${1.5 * u}px solid #0F172A`,
+    borderRadius: 12 * u,
+    boxShadow: `0 ${2 * u}px ${8 * u}px rgba(15,23,42,0.18)`,
+  };
+  const POUCH_H = 64;   // 주머니 줄 높이
+  const ROW2 = POUCH_H + 22; // 그 윗줄(무기칸·버튼) 바닥 위치
+
+  return (
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 20, color: '#0F172A' }}>
+      {/* ── 위: 체력 / 웨이브 / 시간 ── */}
+      <div style={{ position: 'absolute', left: 12 * u, right: 12 * u, top: 10 * u, display: 'flex', gap: 8 * u, alignItems: 'stretch' }}>
+        <div style={{ ...panel, flex: 1, padding: `${7 * u}px ${10 * u}px` }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 * u, fontWeight: 800, marginBottom: 4 * u }}>
+            <span>핵 체력</span>
+            <span>{Math.ceil(player.hp)} / {player.maxHp}</span>
+          </div>
+          <div style={{ height: 10 * u, background: '#E2E8F0', borderRadius: 5 * u, overflow: 'hidden' }}>
+            <div style={{ width: `${hpRatio * 100}%`, height: '100%', background: hpColor, transition: 'width 0.15s' }} />
+          </div>
+          <div style={{ height: 4 * u, background: '#E2E8F0', borderRadius: 2 * u, overflow: 'hidden', marginTop: 4 * u }}>
+            <div style={{ width: `${xpRatio * 100}%`, height: '100%', background: '#06b6d4' }} />
+          </div>
+        </div>
+        <div style={{ ...panel, padding: `${6 * u}px ${12 * u}px`, textAlign: 'center', minWidth: 92 * u }}>
+          <div style={{ fontSize: 17 * u, fontWeight: 900, lineHeight: 1.1 }}>웨이브 {wave}</div>
+          <div style={{ fontSize: 11 * u, fontWeight: 700, color: '#475569', marginTop: 2 * u }}>
+            {timeStr} · Lv {player.level}
+          </div>
+          <div style={{ fontSize: 11 * u, fontWeight: 700, color: '#B45309' }}>{player.score.toLocaleString()}점</div>
+        </div>
+        <button
+          type="button"
+          aria-label="일시정지"
+          onPointerDown={stop}
+          onClick={onPause}
+          style={{ ...panel, pointerEvents: 'auto', width: 40 * u, fontSize: 16 * u, fontWeight: 900, cursor: 'pointer', color: '#0F172A', padding: 0 }}
+        >
+          Ⅱ
+        </button>
+      </div>
+
+      {/* ── 안내 문구 (안 될 때 이유) ── */}
+      {notice && (
+        <div style={{
+          position: 'absolute', left: '50%', top: 96 * u, transform: 'translateX(-50%)',
+          background: '#0F172A', color: '#FFFFFF', borderRadius: 10 * u,
+          padding: `${7 * u}px ${14 * u}px`, fontSize: 13 * u, fontWeight: 800, whiteSpace: 'nowrap',
+        }}>
+          {notice}
+        </div>
+      )}
+
+      {/* ── 둘째 줄 왼쪽: 필살기 — 평소엔 버튼 하나, 누르면 위로 한 줄로 펼쳐진다 ── */}
+      {unlockedSkills.length > 0 && (
+        <div style={{
+          position: 'absolute', left: 12 * u, bottom: ROW2 * u,
+          display: 'flex', flexDirection: 'column-reverse', alignItems: 'flex-start', gap: 6 * u,
+        }}>
+          <button
+            type="button"
+            aria-label={skillsOpen ? '필살기 접기' : '필살기 펼치기'}
+            aria-expanded={skillsOpen}
+            onPointerDown={stop}
+            onClick={() => setSkillsOpen((v) => !v)}
+            style={{
+              ...panel,
+              pointerEvents: 'auto',
+              position: 'relative',
+              width: 54 * u, height: 54 * u, borderRadius: '50%', padding: 0,
+              background: skillsOpen ? '#0F172A' : 'rgba(255,255,255,0.95)',
+              color: skillsOpen ? '#FFFFFF' : '#0F172A',
+              cursor: 'pointer',
+              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+              fontWeight: 900, lineHeight: 1.15,
+            }}
+          >
+            <span style={{ fontSize: 18 * u }}>{skillsOpen ? '✕' : '★'}</span>
+            <span style={{ fontSize: 10 * u }}>필살기</span>
+            {!skillsOpen && readyCount > 0 && (
+              <span style={{
+                position: 'absolute', top: -4 * u, right: -4 * u,
+                minWidth: 20 * u, height: 20 * u, borderRadius: 10 * u,
+                background: '#DC2626', color: '#FFFFFF', fontSize: 12 * u, fontWeight: 900,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                border: `${1.5 * u}px solid #FFFFFF`, boxSizing: 'border-box',
+              }}>
+                {readyCount}
+              </span>
+            )}
+          </button>
+          {skillsOpen && unlockedSkills.map((meta) => {
+            const skill = player.skills[meta.id];
+            const cooling = skill.cooldown > 0;
+            return (
+              <button
+                key={meta.id}
+                type="button"
+                aria-label={`${meta.name} (${meta.key}번 키)`}
+                disabled={cooling}
+                onPointerDown={stop}
+                onClick={() => onFire(meta.id)}
+                style={{
+                  ...panel,
+                  pointerEvents: 'auto',
+                  display: 'flex', alignItems: 'center', gap: 6 * u,
+                  height: 44 * u, padding: `0 ${10 * u}px 0 ${8 * u}px`,
+                  borderColor: cooling ? '#94A3B8' : meta.color,
+                  borderWidth: 2 * u,
+                  opacity: cooling ? 0.65 : 1,
+                  cursor: cooling ? 'default' : 'pointer',
+                  font: 'inherit', color: '#0F172A', whiteSpace: 'nowrap',
+                }}
+              >
+                <span style={{ fontSize: 20 * u }}>{meta.symbol}</span>
+                <span style={{ fontSize: 12 * u, fontWeight: 900 }}>
+                  {cooling ? `${Math.ceil(skill.cooldown / 60)}초` : meta.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ── 둘째 줄 가운데: 내 무기 (원소칸 3개). 원소를 고른 뒤 누르면 장착 ── */}
+      <button
+        type="button"
+        aria-label={picking ? '고른 원소를 내 무기에 넣기' : `내 무기: ${weaponName}`}
+        onPointerDown={stop}
+        onClick={onEquip}
+        style={{
+          ...panel,
+          pointerEvents: 'auto',
+          position: 'absolute', left: '50%', bottom: ROW2 * u, transform: 'translateX(-50%)',
+          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 * u,
+          padding: `${6 * u}px ${12 * u}px ${8 * u}px`,
+          cursor: canEquipKind ? 'pointer' : 'default',
+          borderColor: canEquipKind ? ELEMENT_CSS[pickedEl as PouchItem] : '#0F172A',
+          borderWidth: (canEquipKind ? 3 : 1.5) * u,
+          font: 'inherit', color: 'inherit',
+        }}
+      >
+        <div style={{ fontSize: 12 * u, fontWeight: 900, whiteSpace: 'nowrap' }}>
+          {canEquipKind ? equipPreview : `내 무기 · ${weaponName}`}
+        </div>
+        {buffText && (
+          <div style={{ fontSize: 10 * u, fontWeight: 800, color: '#B45309', whiteSpace: 'nowrap', marginTop: -3 * u }}>
+            강화 {buffText}
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 7 * u }}>
+          {elements.map((el, i) => (
+            <ElementDot key={i} u={u} el={el} size={32} />
+          ))}
+        </div>
+      </button>
+
+      {/* ── 둘째 줄 오른쪽: 장거리 탄 남은 수 + 확대/축소 ── */}
+      <div style={{ position: 'absolute', right: 12 * u, bottom: ROW2 * u, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 * u }}>
+        <div style={{ ...panel, display: 'flex', gap: 4 * u, padding: `${5 * u}px ${8 * u}px` }} aria-label={`장거리 탄 ${snipeCharges}발`}>
+          {[0, 1, 2].map((i) => (
+            <div key={i} style={{
+              width: 10 * u, height: 10 * u, borderRadius: '50%',
+              background: i < snipeCharges ? '#0F172A' : '#CBD5E1',
+            }} />
+          ))}
+        </div>
+        <button
+          type="button"
+          aria-label={zoomedOut ? '가까이 보기' : '멀리 보기'}
+          onPointerDown={stop}
+          onClick={onZoom}
           style={{
-            width: CANVAS_W,
-            height: CANVAS_H,
-            position: 'relative',
-            borderRadius: 10,
-            overflow: 'hidden',
-            border: `1px solid ${C.panelBorder}`,
-            boxShadow: C.panelShadow,
-            flexShrink: 0,
+            ...panel,
+            pointerEvents: 'auto',
+            width: 66 * u, height: 66 * u, borderRadius: '50%', padding: 0,
+            background: zoomedOut ? '#0F172A' : 'rgba(255,255,255,0.95)',
+            color: zoomedOut ? '#FFFFFF' : '#0F172A',
+            cursor: 'pointer',
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+            fontWeight: 900, lineHeight: 1.15,
           }}
         >
-          <LevelUpOverlay event={pendingEvent} onResolve={handleResolve} />
-          {!hasStarted && !initError && (
-            <StartOverlay
-              onStart={() => {
-                setHasStarted(true);
-                engineRef.current?.setUserPaused(false);
-              }}
-            />
-          )}
-          {hasStarted && paused && !pendingEvent && (
-            <PauseOverlay onResume={() => engineRef.current?.setUserPaused(false)} />
-          )}
-          {initError && <InitErrorOverlay message={initError} />}
-        </div>
+          <span style={{ fontSize: 22 * u }}>{zoomedOut ? '＋' : '－'}</span>
+          <span style={{ fontSize: 11 * u }}>{zoomedOut ? '가까이' : '멀리'}</span>
+        </button>
+      </div>
 
-        {/* ── 우측 사이드바 ── */}
-        <Sidebar
-          score={player?.score ?? 0}
-          kills={player?.kills ?? 0}
-          level={player?.level ?? 1}
-          wave={wave}
-          timeStr={timeStr}
-        />
+      {/* ── 맨 아래: 주머니 (잡은 원소). 눌러서 고른 뒤 → 무기칸 또는 전장을 누른다 ── */}
+      <div
+        onPointerDown={stop}
+        style={{
+          ...panel,
+          pointerEvents: 'auto',
+          position: 'absolute', left: 12 * u, right: 12 * u, bottom: 10 * u, height: POUCH_H * u,
+          display: 'flex', alignItems: 'center', gap: 8 * u, padding: `0 ${10 * u}px`,
+          boxSizing: 'border-box',
+          transform: `scale(${1 + (slotPulse / 30) * 0.03})`,
+        }}
+      >
+        <div style={{ fontSize: 11 * u, fontWeight: 900, color: '#475569', width: 40 * u, lineHeight: 1.2 }}>
+          주머니<br />{pouch.length}/5
+        </div>
+        <div style={{ display: 'flex', gap: 8 * u, flex: 1 }}>
+          {[0, 1, 2, 3, 4].map((i) => {
+            const el = pouch[i] ?? null;
+            const isSel = selected === i && el !== null;
+            return (
+              <button
+                key={i}
+                type="button"
+                disabled={!el}
+                aria-label={el ? `${el} ${isSel ? '고름' : '고르기'}` : '빈 칸'}
+                aria-pressed={isSel}
+                onClick={() => onSelect(i)}
+                style={{
+                  background: 'none', border: 'none', padding: 0, margin: 0,
+                  cursor: el ? 'pointer' : 'default',
+                  transform: isSel ? `translateY(${-8 * u}px) scale(1.2)` : 'none',
+                  transition: 'transform 0.08s',
+                }}
+              >
+                <ElementDot u={u} el={el} size={44} ring={isSel} />
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ fontSize: 11 * u, fontWeight: 800, color: picking ? '#0F172A' : '#94A3B8', width: 140 * u, lineHeight: 1.3, textAlign: 'right' }}>
+          {hint1}<br />{hint2}
+        </div>
       </div>
     </div>
   );
 }
 
-// ═══════════════════════════════════════════════════════════
-//  Skill Sidebar (left, vertical, matches canvas height)
-// ═══════════════════════════════════════════════════════════
-function SkillSidebar({ player, onFire }: { player: PlayerState | null; onFire: (id: SkillId) => void }) {
-  // 헤더 36px + 6 슬롯 균등 분배 + padding
-  const HEADER_H = 32;
-  const PADDING = 10;
-  const GAP = 6;
-  const slotH = (CANVAS_H - HEADER_H - PADDING * 2 - GAP * 5) / 6;
-
-  return (
-    <aside style={{
-      width: SIDEBAR_W,
-      height: CANVAS_H,
-      display: 'flex',
-      flexDirection: 'column',
-      padding: PADDING,
-      gap: GAP,
-      background: C.panelBg,
-      border: `1px solid ${C.panelBorder}`,
-      borderRadius: 10,
-      boxShadow: C.panelShadow,
-      boxSizing: 'border-box',
-    }}>
-      <div style={{
-        height: HEADER_H - 4,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: 10,
-        fontWeight: 800,
-        letterSpacing: 2.5,
-        color: C.textMuted,
-        borderBottom: `1px solid ${C.panelBorder}`,
-        paddingBottom: 2,
-      }}>
-        SKILLS
-      </div>
-
-      {SKILL_META.map((meta) => {
-        const skill = player?.skills[meta.id];
-        const unlocked = skill?.unlocked ?? false;
-        const cd = skill?.cooldown ?? 0;
-        const maxCd = skill?.maxCooldown ?? 600;
-        const ratio = unlocked && cd > 0 ? cd / maxCd : 0;
-        const secsLeft = Math.ceil(cd / 60);
-        return (
-          <SkillRow
-            key={meta.id}
-            meta={meta}
-            height={slotH}
-            unlocked={unlocked}
-            cooldownRatio={ratio}
-            secsLeft={secsLeft}
-            onFire={() => onFire(meta.id)}
-          />
-        );
-      })}
-    </aside>
-  );
-}
-
-function SkillRow({ meta, height, unlocked, cooldownRatio, secsLeft, onFire }: {
-  meta: (typeof SKILL_META)[number];
-  height: number;
-  unlocked: boolean;
-  cooldownRatio: number;
-  secsLeft: number;
-  onFire: () => void;
-}) {
-  const cooling = unlocked && cooldownRatio > 0;
-  const ready = unlocked && !cooling;
-
-  const conic = cooling
-    ? `conic-gradient(from 0deg, rgba(148, 163, 184, 0.75) 0deg, rgba(148, 163, 184, 0.75) ${cooldownRatio * 360}deg, transparent ${cooldownRatio * 360}deg 360deg)`
-    : 'none';
-
-  return (
-    <button
-      type="button"
-      onClick={onFire}
-      disabled={!ready}
-      aria-label={`${meta.name} 스킬 (${meta.key}번 키)`}
-      style={{
-      height,
-      display: 'flex',
-      alignItems: 'center',
-      gap: 6,
-      padding: '0 4px',
-      borderRadius: 8,
-      background: unlocked ? `${meta.color}0a` : 'transparent',
-      border: `1px solid ${ready ? meta.color : unlocked ? `${meta.color}55` : C.panelBorder}`,
-      transition: 'border-color 0.15s, transform 0.05s',
-      cursor: ready ? 'pointer' : 'default',
-      width: '100%',
-      font: 'inherit',
-      color: 'inherit',
-      textAlign: 'left',
-      WebkitTapHighlightColor: 'transparent',
-    }}>
-      {/* 키 캡 */}
-      <div style={{
-        width: 20,
-        height: 20,
-        borderRadius: 4,
-        background: C.keyBg,
-        border: `1px solid ${C.panelBorder}`,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: 10,
-        fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-        fontWeight: 800,
-        color: ready ? meta.color : C.textMuted,
-      }}>
-        {meta.key}
-      </div>
-
-      {/* 아이콘 + 쿨다운 */}
-      <div style={{
-        position: 'relative',
-        width: 34,
-        height: 34,
-        borderRadius: 8,
-        background: unlocked ? '#F8FAFC' : '#F1F5F9',
-        border: `1px solid ${unlocked ? `${meta.color}55` : C.panelBorder}`,
-        overflow: 'hidden',
-        flexShrink: 0,
-        boxShadow: ready ? `0 0 0 2px ${meta.color}22` : 'none',
-      }}>
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: 18,
-          filter: unlocked ? 'none' : 'grayscale(1) opacity(0.45)',
-        }}>
-          {unlocked ? meta.symbol : '🔒'}
-        </div>
-        {cooling && (
-          <>
-            <div style={{ position: 'absolute', inset: 0, background: conic, pointerEvents: 'none' }} />
-            <div style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 13,
-              fontWeight: 800,
-              color: C.textPri,
-              textShadow: '0 1px 2px rgba(255,255,255,0.9)',
-              pointerEvents: 'none',
-            }}>
-              {secsLeft}
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* 이름 */}
-      <div style={{
-        flex: 1,
-        minWidth: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 1,
-      }}>
-        <div style={{
-          fontSize: 11,
-          fontWeight: 700,
-          color: unlocked ? C.textPri : C.textMuted,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}>
-          {unlocked ? meta.name : 'LOCKED'}
-        </div>
-      </div>
-    </button>
-  );
-}
-
-// ═══════════════════════════════════════════════════════════
-//  Right Sidebar
-// ═══════════════════════════════════════════════════════════
-function Sidebar({ score, kills, level, wave, timeStr }: {
-  score: number; kills: number; level: number; wave: number; timeStr: string;
-}) {
-  return (
-    <aside style={{
-      width: SIDEBAR_W,
-      display: 'flex',
-      flexDirection: 'column',
-      gap: 10,
-      color: C.textPri,
-    }}>
-      <PanelCard title="SCORE" accent={C.accentGold}>
-        <div style={{ fontSize: 32, fontWeight: 800, color: C.accentGold, letterSpacing: 0.5, lineHeight: 1.1 }}>
-          {score.toLocaleString()}
-        </div>
-        <Row label="KILLS" value={kills.toLocaleString()} />
-        <Row label="TIME" value={timeStr} />
-      </PanelCard>
-
-      <PanelCard title="RUN" accent={C.accentCyan}>
-        <StatRow label="LEVEL" value={level} />
-        <StatRow label="WAVE" value={wave} />
-      </PanelCard>
-
-      <PanelCard title="CONTROLS">
-        <ControlRow keys="WASD" label="이동" />
-        <ControlRow keys="1 - 6" label="스킬" />
-        <ControlRow keys="Esc" label="일시정지" />
-      </PanelCard>
-    </aside>
-  );
-}
-
-function PanelCard({ title, accent, children }: { title: string; accent?: string; children: React.ReactNode }) {
-  return (
-    <section style={{
-      background: C.panelBg,
-      border: `1px solid ${C.panelBorder}`,
-      borderRadius: 10,
-      padding: 14,
-      boxShadow: C.panelShadow,
-    }}>
-      <div style={{
-        fontSize: 10,
-        fontWeight: 700,
-        letterSpacing: 2,
-        color: accent ?? C.textMuted,
-        marginBottom: 10,
-      }}>
-        {title}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
+function ElementDot({ u, el, size, ring }: { u: number; el: PouchItem | null; size: number; ring?: boolean }) {
+  // 원소는 동그라미, 나무·강화는 네모로 구분
+  const round = !el || isElementItem(el);
   return (
     <div style={{
-      display: 'flex',
-      justifyContent: 'space-between',
-      alignItems: 'baseline',
-      marginTop: 8,
-      paddingTop: 8,
-      borderTop: `1px solid ${C.panelBorder}`,
+      width: size * u, height: size * u, borderRadius: round ? '50%' : size * 0.24 * u,
+      background: el ? ELEMENT_CSS[el] : '#F1F5F9',
+      border: `${2.5 * u}px solid ${el ? '#0F172A' : '#CBD5E1'}`,
+      boxShadow: ring ? `0 0 0 ${3 * u}px #FFFFFF, 0 0 0 ${6 * u}px #0F172A` : 'none',
+      boxSizing: 'border-box',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      fontSize: size * 0.32 * u, fontWeight: 900, color: '#FFFFFF',
+      textShadow: '0 1px 2px rgba(0,0,0,0.65)',
     }}>
-      <span style={{ fontSize: 10, color: C.textMuted, letterSpacing: 1.5, fontWeight: 700 }}>{label}</span>
-      <span style={{ fontSize: 14, fontWeight: 700, color: C.textPri }}>{value}</span>
-    </div>
-  );
-}
-
-function StatRow({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '4px 0' }}>
-      <span style={{ fontSize: 11, color: C.textMuted, letterSpacing: 1.5, fontWeight: 700 }}>{label}</span>
-      <span style={{ fontSize: 20, fontWeight: 800, color: C.textPri }}>{value}</span>
+      {el ? ITEM_LABEL[el] : ''}
     </div>
   );
 }
@@ -525,7 +648,7 @@ function StartOverlay({ onStart }: { onStart: () => void }) {
         letterSpacing: 2,
         marginTop: -8,
       }}>
-        ELEMENT SURVIVORS
+        ELEMENT DEFENSE
       </div>
       <div style={{
         fontSize: 12,
@@ -534,8 +657,14 @@ function StartOverlay({ onStart }: { onStart: () => void }) {
         lineHeight: 1.6,
         marginTop: 16,
       }}>
-        WASD로 이동, 1~6 키로 스킬 발동.<br />
-        원소를 모아 무기를 조합하고 끝없이 몰려오는 적을 처치하세요.
+        위에서 몰려오는 적으로부터 아래의 핵을 지키세요.<br /><br />
+        <b>끌기</b> 이동 · <b>톡</b> 그 자리로 장거리 탄<br />
+        <b>멀리 버튼</b>(스페이스) 전장 전체 보기<br /><br />
+        원소 적을 잡으면 원소가 <b>주머니</b>로 들어옵니다.<br />
+        원소를 고른 뒤 <b>전장을 누르면 설치</b>,<br />
+        <b>무기칸을 누르면 장착</b>.<br />
+        설치물에 다른 원소를 던지면 합쳐져서 더 세집니다.<br />
+        <b>나무</b>는 벽, 네모난 <b>강화</b>는 설치물·벽·내 무기를 키웁니다.
       </div>
       {highScore > 0 && (
         <div style={{
@@ -566,7 +695,7 @@ function StartOverlay({ onStart }: { onStart: () => void }) {
         START
       </button>
       <div style={{ fontSize: 10, color: '#64748B', marginTop: 8, letterSpacing: 1 }}>
-        Esc — 일시정지
+        PC: WASD 이동 · 클릭 쏘기 · 휠/스페이스 확대축소 · Esc 일시정지
       </div>
     </div>
   );
@@ -638,30 +767,6 @@ function PauseOverlay({ onResume }: { onResume: () => void }) {
       >
         재개
       </button>
-    </div>
-  );
-}
-
-function ControlRow({ keys, label }: { keys: string; label: string }) {
-  return (
-    <div style={{
-      display: 'flex',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      padding: '4px 0',
-    }}>
-      <span style={{
-        fontSize: 10,
-        fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-        color: C.textPri,
-        padding: '3px 7px',
-        background: C.keyBg,
-        border: `1px solid ${C.panelBorder}`,
-        borderRadius: 4,
-        letterSpacing: 1,
-        fontWeight: 700,
-      }}>{keys}</span>
-      <span style={{ fontSize: 11, color: C.textSec }}>{label}</span>
     </div>
   );
 }

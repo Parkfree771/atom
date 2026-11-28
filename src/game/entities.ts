@@ -1,17 +1,17 @@
 import {
   PlayerState, EnemyState, EnemyProjectileState, ProjectileState, XPOrbState, ElementOrbState,
   EnemyType, ElementType, ENEMY_CONFIGS, PLAYER_SPEED,
-  WORLD_W, WORLD_H, CANVAS_W, CANVAS_H, PICKUP_RANGE,
+  WORLD_W, WORLD_H, PICKUP_RANGE, BASE_X, BASE_Y, ENEMY_SPEED_SCALE, isBossType,
   ELEMENT_ORB_PICKUP_RANGE, ELEMENT_ORB_LIFETIME, ALL_ELEMENTS,
   createDefaultStats, createDefaultSkills,
 } from './types';
 
 export function createPlayer(): PlayerState {
   return {
-    x: WORLD_W / 2,
-    y: WORLD_H / 2,
-    hp: 100,
-    maxHp: 100,
+    x: BASE_X,
+    y: BASE_Y - 110,
+    hp: 150,
+    maxHp: 150,
     speed: PLAYER_SPEED,
     xp: 0,
     level: 1,
@@ -60,37 +60,26 @@ export function spawnEnemy(pool: EnemyState[], type: EnemyType, playerX: number,
   }
   if (!slot) return false;
 
-  // Spawn from edges of visible area + margin
-  const margin = 60;
-  const side = Math.floor(Math.random() * 4);
+  // 세로 방어전: 위쪽 가장자리(65%) 또는 좌우 가장자리 윗부분(35%)에서 등장.
+  // playerX/playerY에 값이 오면(무리 중심) 그 주변에 뭉쳐서 나온다. cameraX/Y는 안 씀.
+  void cameraX; void cameraY;
   let sx: number, sy: number;
-  const vl = cameraX;
-  const vr = cameraX + CANVAS_W;
-  const vt = cameraY;
-  const vb = cameraY + CANVAS_H;
-
-  switch (side) {
-    case 0: // top
-      sx = vl + Math.random() * CANVAS_W;
-      sy = vt - margin;
-      break;
-    case 1: // bottom
-      sx = vl + Math.random() * CANVAS_W;
-      sy = vb + margin;
-      break;
-    case 2: // left
-      sx = vl - margin;
-      sy = vt + Math.random() * CANVAS_H;
-      break;
-    default: // right
-      sx = vr + margin;
-      sy = vt + Math.random() * CANVAS_H;
-      break;
+  if (playerX >= 0) {
+    sx = playerX + (Math.random() - 0.5) * 150;
+    sy = playerY + (Math.random() - 0.5) * 150;
+  } else {
+    const r = Math.random();
+    if (r < 0.65) {
+      sx = Math.random() * WORLD_W;
+      sy = -40;
+    } else if (r < 0.825) {
+      sx = -40;
+      sy = Math.random() * WORLD_H * 0.5;
+    } else {
+      sx = WORLD_W + 40;
+      sy = Math.random() * WORLD_H * 0.5;
+    }
   }
-
-  // Clamp to world bounds
-  sx = Math.max(0, Math.min(WORLD_W, sx));
-  sy = Math.max(0, Math.min(WORLD_H, sy));
 
   // 웨이브 스케일링: hp = baseHP × (1 + wave × 0.25). 웨이브가 올라갈수록 단단해짐.
   const scaledHp = Math.round(cfg.hp * (1 + wave * 0.25));
@@ -98,15 +87,16 @@ export function spawnEnemy(pool: EnemyState[], type: EnemyType, playerX: number,
   slot.y = sy;
   slot.hp = scaledHp;
   slot.maxHp = scaledHp;
-  slot.speed = cfg.speed;
+  slot.speed = cfg.speed * ENEMY_SPEED_SCALE;
   slot.type = cfg.type;
   slot.color = cfg.color;
   slot.xp = cfg.xp;
   slot.width = cfg.width;
   slot.height = cfg.height;
   slot.active = true;
-  slot.angle = Math.atan2(playerY - sy, playerX - sx);
+  slot.angle = Math.atan2(BASE_Y - sy, BASE_X - sx);
   slot.stunFrames = 0;
+  slot.slow = 0;
   slot.bossAttackTimer = type.startsWith('boss_') ? 120 : undefined;
   return true;
 }
@@ -204,14 +194,20 @@ export function updateEnemies(enemies: EnemyState[], playerX: number, playerY: n
       }
     }
 
-    // 플레이어 추적 속도
-    const dx = playerX - e.x;
-    const dy = playerY - e.y;
+    // 목표: 일반 적은 핵으로 곧장, 보스는 플레이어를 쫓는다.
+    const boss = isBossType(e.type);
+    const tx = boss ? playerX : BASE_X;
+    const ty = boss ? playerY : BASE_Y;
+    const dx = tx - e.x;
+    const dy = ty - e.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
+    // 장판류가 건 둔화 적용 후 초기화 (보스는 면역)
+    const slowMul = boss ? 1 : 1 - Math.min(0.92, e.slow ?? 0);
+    e.slow = 0;
     let seekX = 0, seekY = 0;
     if (dist > 0.5) {
-      seekX = (dx / dist) * e.speed;
-      seekY = (dy / dist) * e.speed;
+      seekX = (dx / dist) * e.speed * slowMul;
+      seekY = (dy / dist) * e.speed * slowMul;
       e.angle = Math.atan2(dy, dx);
     }
 

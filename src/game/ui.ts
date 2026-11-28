@@ -1,5 +1,5 @@
 import * as PIXI from 'pixi.js';
-import { GameState, ElementType, ELEMENT_COLORS, CANVAS_W, CANVAS_H } from './types';
+import { GameState, ElementType, ELEMENT_COLORS, UI_W as CANVAS_W, UI_H as CANVAS_H } from './types';
 import { saveHighScoreIfBetter } from '../storage';
 
 // 인-캔버스 UI는 게임 진행에 필요한 overlay만 유지:
@@ -105,6 +105,8 @@ export function createUI(container: PIXI.Container): UIElements {
 
   container.addChild(waveAnnounce, comboText, levelUpFlash);
   container.addChild(weaponSlotContainer);
+  // 원소칸은 화면 틀(React HUD)에서 보여주므로 캔버스 안 표시는 숨김
+  weaponSlotContainer.visible = false;
   for (const bg of slotBgs) weaponSlotContainer.addChild(bg);
   for (const kt of slotKeyTexts) weaponSlotContainer.addChild(kt);
   for (const subArr of subSlotGraphics) for (const g of subArr) weaponSlotContainer.addChild(g);
@@ -252,7 +254,7 @@ export function createDevPanel(
 ): DevPanel {
   const container = new PIXI.Container();
   container.x = 10;
-  container.y = 10;
+  container.y = 86;
   parent.addChild(container);
 
   const panelH = 188;  // boss 버튼 2개 추가로 키움

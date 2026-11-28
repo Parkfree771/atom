@@ -1,4 +1,4 @@
-import { GameState, EnemyType, PlayerState } from './types';
+import { GameState, EnemyType } from './types';
 import { spawnEnemy } from './entities';
 
 /**
@@ -19,37 +19,18 @@ import { spawnEnemy } from './entities';
 const POOL_SIZE = 800;
 const HARD_CAP = 500;
 
-function countFilledElementSlots(player: PlayerState): number {
-  let n = 0;
-  for (const slot of player.weaponSlots) {
-    for (const el of slot.elements) {
-      if (el !== null) n++;
-    }
-  }
-  return n;
-}
-
 export function getMaxEnemies(state: GameState): number {
-  const elemCount = countFilledElementSlots(state.player);
-  const base = 40;
-  const levelBonus = Math.min(state.player.level * 1.5, 200);
-  const elemBonus = elemCount * 25;
-  const waveBonus = state.wave * 10;
-  return Math.min(HARD_CAP, Math.floor(base + levelBonus + elemBonus + waveBonus));
+  return Math.min(HARD_CAP, Math.floor(50 + state.wave * 24));
 }
 
-/** 프레임 사이 스폰 간격. 원소/레벨 진행에 따라 짧아진다. */
+/** 무리 하나가 나오는 간격(프레임). 웨이브가 오를수록 짧아진다. */
 function getSpawnInterval(state: GameState): number {
-  const elemCount = countFilledElementSlots(state.player);
-  const raw = 30 - elemCount * 2 - Math.floor(state.player.level / 10);
-  return Math.max(3, raw);
+  return Math.max(45, 150 - state.wave * 9);
 }
 
-/** 한 번 스폰할 때 뿌릴 수. 진행도에 비례. */
+/** 무리 하나의 머릿수. */
 function getBatchSize(state: GameState): number {
-  const elemCount = countFilledElementSlots(state.player);
-  const levelTerm = Math.floor(state.player.level / 20);
-  return Math.min(12, 2 + elemCount + levelTerm);
+  return Math.min(24, 3 + Math.floor(state.wave * 1.3));
 }
 
 /**
@@ -60,47 +41,20 @@ function getBatchSize(state: GameState): number {
 interface TypeWeight { type: EnemyType; weight: number; }
 
 function getSpawnTable(wave: number): TypeWeight[] {
-  if (wave <= 3) {
-    // 초반: 잔챙이 위주 + 간혹 추격자
-    return [
-      { type: 'grunt', weight: 7 },
-      { type: 'runner', weight: 3 },
-    ];
-  }
-  if (wave <= 6) {
-    // W4~6: 물/불 변종 등장 + 탱크 소량
-    return [
-      { type: 'grunt', weight: 5 },
-      { type: 'runner', weight: 3 },
-      { type: 'tank', weight: 1 },
-      { type: 'fire', weight: 2 },
-      { type: 'water', weight: 2 },
-    ];
-  }
-  if (wave <= 10) {
-    // W7~10: 흙/빛 추가
-    return [
-      { type: 'grunt', weight: 4 },
-      { type: 'runner', weight: 3 },
-      { type: 'tank', weight: 2 },
-      { type: 'fire', weight: 2 },
-      { type: 'water', weight: 2 },
-      { type: 'earth', weight: 2 },
-      { type: 'light', weight: 2 },
-    ];
-  }
-  // W11+: 전기/암흑까지 전 속성. 중립 비중 낮추고 원소 비중↑ = 호드 파티
-  return [
-    { type: 'grunt', weight: 3 },
-    { type: 'runner', weight: 2 },
-    { type: 'tank', weight: 2 },
-    { type: 'fire', weight: 3 },
-    { type: 'water', weight: 3 },
-    { type: 'earth', weight: 3 },
-    { type: 'light', weight: 3 },
-    { type: 'electric', weight: 3 },
-    { type: 'dark', weight: 2 },
+  // 원소 적은 처음부터 섞여 나온다 (잡아서 깔고/먹는 게 핵심 재미).
+  const t: TypeWeight[] = [
+    { type: 'grunt', weight: 10 },
+    { type: 'runner', weight: 3 },
+    { type: 'fire', weight: 0.6 },
+    { type: 'water', weight: 0.6 },
+    { type: 'electric', weight: 0.6 },
+    { type: 'light', weight: 0.6 },
+    { type: 'dark', weight: 0.6 },
+    { type: 'earth', weight: 0.6 },
+    { type: 'wood', weight: 0.6 },
   ];
+  if (wave >= 3) t.push({ type: 'tank', weight: 1 + Math.min(3, wave * 0.2) });
+  return t;
 }
 
 function pickEnemyType(wave: number): EnemyType {
@@ -115,7 +69,16 @@ function pickEnemyType(wave: number): EnemyType {
 }
 
 export function spawnWaveEnemies(state: GameState) {
-  const { frameCount, player, enemies, wave } = state;
+  const { frameCount, enemies, wave } = state;
+  // 시작 직후: 전장 중간쯤에 첫 무리를 미리 깔아 둔다 (첫 접촉까지 너무 오래 걸리지 않게)
+  if (frameCount === 1) {
+    for (let g = 0; g < 4; g++) {
+      const cx = 140 + Math.random() * 800;
+      const cy = 620 + Math.random() * 420;
+      for (let i = 0; i < 6; i++) spawnEnemy(enemies, pickEnemyType(wave), cx, cy, 0, 0, wave);
+    }
+    return;
+  }
   const interval = getSpawnInterval(state);
   if (frameCount % interval !== 0) return;
 
@@ -126,10 +89,16 @@ export function spawnWaveEnemies(state: GameState) {
   const max = getMaxEnemies(state);
   if (activeCount >= max) return;
 
+  // 무리 중심을 가장자리 바깥에 잡고 그 주변에 뭉쳐서 등장
+  const r = Math.random();
+  let cx: number, cy: number;
+  if (r < 0.65) { cx = 80 + Math.random() * 920; cy = -90; }
+  else if (r < 0.825) { cx = -90; cy = 80 + Math.random() * 800; }
+  else { cx = 1170; cy = 80 + Math.random() * 800; }
+
   const batchSize = getBatchSize(state);
   for (let i = 0; i < batchSize && activeCount < max; i++) {
-    const type = pickEnemyType(wave);
-    spawnEnemy(enemies, type, player.x, player.y, state.cameraX, state.cameraY, wave);
+    spawnEnemy(enemies, pickEnemyType(wave), cx, cy, 0, 0, wave);
     activeCount++;
   }
 }

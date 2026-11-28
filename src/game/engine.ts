@@ -7,6 +7,9 @@ import {
   LevelEvent, LevelEventResolution,
   isBossType, BOSS_TO_ELEMENT, SkillId,
   EnemyState, EnemyProjectileState, PlayerState,
+  UI_W, UI_H, BASE_X, BASE_Y, BASE_RADIUS, ENEMY_TO_ELEMENT, INSTALL_SEED_ELEMENTS,
+  comboIdOf, COMBO_NAMES, InstallState, FlyingElementState, SnipeShotState,
+  PouchItem, BuffType, BUFF_TYPES, isElementItem, WallState,
 } from './types';
 import { rollStatChoices, applyStatChoice } from './levelup/upgrades';
 import {
@@ -173,33 +176,82 @@ export class GameEngine {
   private joystickKnob!: PIXI.Graphics;
   private isMobile = false;
 
-  // Player facing
-  private facingX = 1;
-  private facingY = 0;
+  // Player facing (적이 위에서 오므로 기본은 위쪽)
+  private facingX = 0;
+  private facingY = -1;
+
+  // ── 세로 방어전 ──
+  /** 전장에 깔린 설치물 */
+  installs: InstallState[] = [];
+  private _installById: Map<string, InstallState> = new Map();
+  /** 날아가는 원소 구슬 */
+  private flying: FlyingElementState[] = [];
+  /** 찍어서 쏘는 장거리 탄 */
+  private shots: SnipeShotState[] = [];
+  private blasts: Array<{ x: number; y: number; life: number; r: number; color: number }> = [];
+  private tapMarks: Array<{ x: number; y: number; life: number; ok: boolean }> = [];
+  snipeCharges = SNIPE_MAX;
+  private snipeTimer = 0;
+  /** 주머니: 잡은 원소가 쌓이는 곳 (최대 POUCH_MAX) */
+  pouch: PouchItem[] = [];
+  /** 나무 벽 */
+  walls: WallState[] = [];
+  /** 내 무기에 붙은 강화 개수 */
+  playerBuffs = { dmg: 0, spd: 0, multi: 0 };
+  private _hpSnap = new Float32Array(0);
+  private _buffActive = false;
+  /** 원소를 고른 채 끌어서 방향을 정하는 중 (전장 좌표) */
+  private aimDrag: { x: number; y: number; ax: number; ay: number } | null = null;
+  /** 주머니에서 고른 칸 (없으면 null) */
+  selected: number | null = null;
+  /** 화면에 잠깐 띄우는 안내 문구 */
+  notice = '';
+  noticeTimer = 0;
+  /** true = 축소(전장 전체), false = 확대(내 주변) */
+  private zoomOut = false;
+  private zoomT = 0;
+  private _camX = 0;
+  private _camY = WORLD_H / 2;
+  /** 지금 화면에 보이는 전장 영역 */
+  view = { x: 0, y: WORLD_H / 2, w: WORLD_W / 2, h: WORLD_H / 2 };
+  private fieldGfx!: PIXI.Graphics;
+  private fxGfx!: PIXI.Graphics;
+  private installLabels: PIXI.Text[] = [];
+  /** 내 원소칸에 원소가 들어온 순간 연출용 (HUD가 읽음) */
+  slotPulse = 0;
+  private _wrapper: HTMLElement | null = null;
+  private _baseHitFlash = 0;
+
+  isZoomedOut(): boolean { return this.zoomOut; }
+  toggleZoom(): void { this.zoomOut = !this.zoomOut; }
+  setZoomOut(v: boolean): void { this.zoomOut = v; }
 
   constructor(options: { devMode?: boolean } = {}) {
     this.devMode = options.devMode ?? false;
     this.app = new PIXI.Application({
       width: CANVAS_W,
       height: CANVAS_H,
-      backgroundColor: 0x2A2318,
+      backgroundColor: 0xFAFBFC,
       antialias: true,
-      resolution: window.devicePixelRatio || 1,
-      autoDensity: true,
+      // 전장 전체(1080×1920)를 한 장으로 그리므로 해상도 배율은 낮게 유지
+      resolution: (window.devicePixelRatio || 1) > 1.5 ? 1.25 : 1,
+      autoDensity: false,
     });
   }
 
   init(container: HTMLDivElement) {
     const canvas = this.app.view as HTMLCanvasElement;
+    // 캔버스는 틀(container)을 꽉 채우고, 확대는 매 프레임 CSS transform으로 처리 (applyView)
+    canvas.style.position = 'absolute';
+    canvas.style.left = '0';
+    canvas.style.top = '0';
     canvas.style.width = '100%';
-    canvas.style.height = 'auto';
-    // 모바일 가로모드 기준 16:9 (CANVAS_W:CANVAS_H 동기화)
-    canvas.style.aspectRatio = `${CANVAS_W} / ${CANVAS_H}`;
-    canvas.style.maxWidth = '960px';
+    canvas.style.height = '100%';
+    canvas.style.transformOrigin = '0 0';
     canvas.style.display = 'block';
-    canvas.style.margin = '0 auto';
-    canvas.style.borderRadius = '8px';
+    canvas.style.touchAction = 'none';
     container.appendChild(canvas);
+    this._wrapper = container;
 
     this.isMobile = 'ontouchstart' in window;
     // 게임은 항상 화이트모드 고정 (다크모드 무시)
@@ -290,9 +342,24 @@ export class GameEngine {
     this.ui = createUI(uiContainer);
     this.gameOverOverlay = createGameOverOverlay(uiContainer);
 
-    // Mobile joystick
-    if (this.isMobile) {
-      this.setupJoystick();
+    // 조이스틱 그림 + 포인터 입력(끌기=이동, 톡=쏘기)
+    this.setupJoystick();
+
+    // 전장 그림: 핵/설치물 표시(바닥) + 구슬/탄(맨 위)
+    this.fieldGfx = new PIXI.Graphics();
+    groundLayer.addChild(this.fieldGfx);
+    this.fxGfx = new PIXI.Graphics();
+    particleLayer.addChild(this.fxGfx);
+    for (let i = 0; i < MAX_INSTALLS; i++) {
+      const t = new PIXI.Text('', new PIXI.TextStyle({
+        fontFamily: 'Inter, "Segoe UI", system-ui, sans-serif',
+        fontSize: 24, fontWeight: '800', fill: '#0f172a',
+        stroke: '#ffffff', strokeThickness: 5, align: 'center',
+      }));
+      t.anchor.set(0.5, 1);
+      t.visible = false;
+      particleLayer.addChild(t);
+      this.installLabels.push(t);
     }
 
     // 이펙트 매니저
@@ -314,17 +381,6 @@ export class GameEngine {
   /** dev 모드 진입 시 패널/스킬 언락 적용 (idempotent). 무기 슬롯은 사용자가 직접 선택. */
   private enableDevMode() {
     this.devMode = true;
-    // 1) DEV 패널 생성 (이미 있으면 스킵) — 패널 안에 "Fill All" 버튼은 남겨두어 수동 가능
-    if (!this.devPanel) {
-      this.devPanel = createDevPanel(
-        this._uiContainerRef,
-        (element: ElementType) => this.addElementToSlot(element),
-        () => this.devClearSlots(),
-        () => this.devFillAll(),
-        () => this.devSpawnNextBoss(),
-        () => this.devKillAllBosses(),
-      );
-    }
     // 2) 모든 액티브 스킬 해금 (1~6 키 즉시 사용)
     const skills = this.state.player.skills;
     for (const key of Object.keys(skills) as SkillId[]) {
@@ -358,69 +414,109 @@ export class GameEngine {
     const canvas = this.app.view as HTMLCanvasElement;
     this._joystickCanvas = canvas;
 
-    this._touchStart = (e) => {
-      if (this.state.paused || this.state.gameOver) return;
-      const touch = e.touches[0];
-      const rect = canvas.getBoundingClientRect();
-      const x = ((touch.clientX - rect.left) / rect.width) * CANVAS_W;
-      const y = ((touch.clientY - rect.top) / rect.height) * CANVAS_H;
-      // Only activate in bottom-left quadrant
-      if (x < CANVAS_W * 0.5 && y > CANVAS_H * 0.4) {
-        this.joystickActive = true;
-        this.joystickStartX = x;
-        this.joystickStartY = y;
-        this.joystickContainer.visible = true;
-        this.joystickContainer.x = x;
-        this.joystickContainer.y = y;
-        this.joystickKnob.x = 0;
-        this.joystickKnob.y = 0;
-        e.preventDefault();
-      }
+    // 끌면 이동(조이스틱), 짧게 톡 치면 그 지점으로 장거리 탄 발사.
+    const DRAG_PX = 14;
+    const JOY_MAX = 56;
+    this._ptrDown = (e) => {
+      if (this.state.paused || this.state.gameOver || this.userPaused) return;
+      if (this._ptrId !== null) return;
+      this._ptrId = e.pointerId;
+      this._ptrStartX = e.clientX;
+      this._ptrStartY = e.clientY;
+      this._ptrStartT = performance.now();
+      this._ptrDrag = false;
+      const r0 = canvas.getBoundingClientRect();
+      this._ptrWorldX = ((e.clientX - r0.left) / r0.width) * WORLD_W;
+      this._ptrWorldY = ((e.clientY - r0.top) / r0.height) * WORLD_H;
     };
-
-    this._touchMove = (e) => {
-      if (!this.joystickActive) return;
-      const touch = e.touches[0];
-      const rect = canvas.getBoundingClientRect();
-      const x = ((touch.clientX - rect.left) / rect.width) * CANVAS_W;
-      const y = ((touch.clientY - rect.top) / rect.height) * CANVAS_H;
-      let dx = x - this.joystickStartX;
-      let dy = y - this.joystickStartY;
+    this._ptrMove = (e) => {
+      if (e.pointerId !== this._ptrId) return;
+      let dx = e.clientX - this._ptrStartX;
+      let dy = e.clientY - this._ptrStartY;
       const dist = Math.sqrt(dx * dx + dy * dy);
-      const maxDist = 50;
-      if (dist > maxDist) {
-        dx = (dx / dist) * maxDist;
-        dy = (dy / dist) * maxDist;
+      if (this.selected !== null) {
+        // 고른 것이 있으면 끌기 = 던질 방향 정하기 (이동 아님)
+        if (dist > DRAG_PX) {
+          this._ptrDrag = true;
+          const r1 = canvas.getBoundingClientRect();
+          const k = WORLD_W / r1.width;
+          this.aimDrag = { x: this._ptrWorldX, y: this._ptrWorldY, ax: dx * k, ay: dy * k };
+        }
+        e.preventDefault();
+        return;
       }
-      this.joystickDX = dx / maxDist;
-      this.joystickDY = dy / maxDist;
-      this.joystickKnob.x = dx;
-      this.joystickKnob.y = dy;
+      if (!this._ptrDrag && dist > DRAG_PX) {
+        this._ptrDrag = true;
+        this.joystickActive = true;
+        const wr = (this._wrapper ?? canvas).getBoundingClientRect();
+        this.joystickContainer.visible = true;
+        this.joystickContainer.x = ((this._ptrStartX - wr.left) / wr.width) * UI_W;
+        this.joystickContainer.y = ((this._ptrStartY - wr.top) / wr.height) * UI_H;
+      }
+      if (!this._ptrDrag) return;
+      if (dist > JOY_MAX) { dx = (dx / dist) * JOY_MAX; dy = (dy / dist) * JOY_MAX; }
+      this.joystickDX = dx / JOY_MAX;
+      this.joystickDY = dy / JOY_MAX;
+      this.joystickKnob.x = (dx / JOY_MAX) * 50;
+      this.joystickKnob.y = (dy / JOY_MAX) * 50;
       e.preventDefault();
     };
-
-    this._touchEnd = () => {
+    this._ptrUp = (e) => {
+      if (e.pointerId !== this._ptrId) return;
+      this._ptrId = null;
+      const wasDrag = this._ptrDrag;
+      this._ptrDrag = false;
       this.joystickActive = false;
       this.joystickDX = 0;
       this.joystickDY = 0;
       this.joystickContainer.visible = false;
+      const aim = this.aimDrag;
+      this.aimDrag = null;
+      if (aim && e.type !== 'pointercancel' && this.selected !== null
+        && !this.state.paused && !this.state.gameOver && !this.userPaused) {
+        this.throwSelected(aim.x, aim.y, Math.atan2(aim.ay, aim.ax));
+        return;
+      }
+      if (wasDrag || e.type === 'pointercancel') return;
+      if (performance.now() - this._ptrStartT > 450) return;
+      if (this.state.paused || this.state.gameOver || this.userPaused) return;
+      const r = canvas.getBoundingClientRect();
+      const wx = ((e.clientX - r.left) / r.width) * WORLD_W;
+      const wy = ((e.clientY - r.top) / r.height) * WORLD_H;
+      if (this.selected !== null) this.throwSelected(wx, wy);
+      else this.snipeAt(wx, wy);
     };
-
-    canvas.addEventListener('touchstart', this._touchStart, { passive: false });
-    canvas.addEventListener('touchmove', this._touchMove, { passive: false });
-    canvas.addEventListener('touchend', this._touchEnd);
-    canvas.addEventListener('touchcancel', this._touchEnd);
+    this._wheel = (e) => {
+      if (Math.abs(e.deltaY) < 1) return;
+      this.zoomOut = e.deltaY > 0;
+      e.preventDefault();
+    };
+    canvas.addEventListener('pointerdown', this._ptrDown);
+    window.addEventListener('pointermove', this._ptrMove, { passive: false });
+    window.addEventListener('pointerup', this._ptrUp);
+    window.addEventListener('pointercancel', this._ptrUp);
+    canvas.addEventListener('wheel', this._wheel, { passive: false });
   }
 
   private _joystickCanvas: HTMLCanvasElement | null = null;
-  private _touchStart!: (e: TouchEvent) => void;
-  private _touchMove!: (e: TouchEvent) => void;
-  private _touchEnd!: () => void;
+  private _ptrDown!: (e: PointerEvent) => void;
+  private _ptrMove!: (e: PointerEvent) => void;
+  private _ptrUp!: (e: PointerEvent) => void;
+  private _wheel!: (e: WheelEvent) => void;
+  private _ptrId: number | null = null;
+  private _ptrStartX = 0;
+  private _ptrStartY = 0;
+  private _ptrStartT = 0;
+  private _ptrDrag = false;
+  private _ptrWorldX = 0;
+  private _ptrWorldY = 0;
 
   private setupInput() {
     const onKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       this.keys.add(key);
+      // 스페이스 = 확대/축소 전환
+      if (e.code === 'Space' && !e.repeat) { this.zoomOut = !this.zoomOut; e.preventDefault(); return; }
 
       // DEV: shift + 1~6 특정 보스 직접 소환 (dev 모드에서만)
       if (this.devMode && e.shiftKey && e.code.startsWith('Digit')) {
@@ -471,16 +567,16 @@ export class GameEngine {
     this.state.frameCount++;
     this.updatePlayer();
     this.updateWave();
-    spawnWaveEnemies(this.state);
+    if (!this.devMode || this.devSpawning) spawnWaveEnemies(this.state);
     updateEnemies(this.state.enemies, this.state.player.x, this.state.player.y);
+    this.updateWalls();
+    this.updateDefense();
     this.updateBossBehavior();
     this.autoAttack();
     activateAllWeapons(this.state);
     updateWeaponEffects(this.state);
     updateProjectiles(this.state.projectiles);
     this.updateEnemyProjectiles();
-    updateXPOrbs(this.state.xpOrbs, this.state.player);
-    this.handleElementOrbPickup();
     updateParticles(this.state.particles);
     this.handleCollisions();
     this.checkLevelUp();
@@ -491,7 +587,16 @@ export class GameEngine {
     // 카메라 업데이트 후 이펙트 갱신 (GLSL 필터와 Graphics 좌표 동기화)
     this.effectManager.updateCamera(this.state.cameraX, this.state.cameraY);
     this.effectManager.update(1);
+    this.snapshotHp();
     this.updateElementEffects();
+    this.applyBuffs();
+    if (this.devMode && this.devInvincible) this.state.player.hp = this.state.player.maxHp;
+    // 어떤 경로로든 체력이 바닥나면 게임 종료 (보스 탄, 지속 피해 등 포함)
+    if (this.state.player.hp <= 0 && !this.state.gameOver) {
+      this.state.player.hp = 0;
+      this.state.gameOver = true;
+      showGameOver(this.gameOverOverlay, this.state, () => this.restart());
+    }
     this.render();
   };
 
@@ -1464,6 +1569,8 @@ export class GameEngine {
         }
         cache.add(id);
       }
+      // 전장에 깔린 설치물도 각자 자기 조합 효과를 켠다 (위치는 설치물 자리)
+      for (const ins of this.installs) if (!ins.restart) cache.add(ins.id);
       this._activeEffectsCache = cache;
       this._activeEffectsDirty = false;
     }
@@ -1549,6 +1656,7 @@ export class GameEngine {
     const { enemies, particles } = this.state;
 
     if (hasWaterFireCombo) {
+      const px = (this._installById.get('c2:물,불') ?? player).x, py = (this._installById.get('c2:물,불') ?? player).y;
       // ── 물+불 조합: 스팀 폭발 ──
       // 응축→임계→폭발→잔류 사이클. 폭발 순간에 광역 데미지 + 넉백 + 화상 DoT.
       this.effectManager.startWaterFire(px, py);
@@ -1625,19 +1733,13 @@ export class GameEngine {
       }
 
       // 개별 물/불/물전기/물빛 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopFire();
-      this.effectManager.stopWaterElectric();
-      this.effectManager.stopWaterLight();
-      this._waterElectricStrikeTimer = 0;
       // 물+암흑 정지
-      if (this._waterDarkPlaced) {
-        this._waterDarkPlaced = false;
-        this.effectManager.stopWaterDark();
-      }
-    } else if (hasWaterLightCombo) {
+    } else {
       this.effectManager.stopWaterFire();
       this._steamBurnTargets.clear();
+    }
+    if (hasWaterLightCombo) {
+      const px = (this._installById.get('c2:물,빛') ?? player).x, py = (this._installById.get('c2:물,빛') ?? player).y;
       // ── 물+빛 조합: 프리즘 차징 빔 ──
       // 무지개 광점이 캐릭터 앞 삼각형에 모임 → 꼭짓점에서 6겹 무지개 빔 발사
       this.effectManager.startWaterLight(px, py);
@@ -1657,6 +1759,7 @@ export class GameEngine {
           beamAngle = Math.atan2(dy, dx);
         }
       }
+      beamAngle = this.aim('c2:물,빛', beamAngle);
       this.effectManager.updateWaterLightDirection(beamAngle);
 
       // 발사 순간: 캐릭터에서 적 방향 직선 위 적에게 데미지 (빛 1단계 패턴)
@@ -1689,25 +1792,16 @@ export class GameEngine {
       }
 
       // 개별 물/빛/물전기 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopLight();
-      this.effectManager.stopWaterElectric();
-      this._waterElectricStrikeTimer = 0;
       // 물+암흑 정지
-      if (this._waterDarkPlaced) {
-        this._waterDarkPlaced = false;
-        this.effectManager.stopWaterDark();
-      }
-    } else if (hasWaterDarkCombo) {
-      this.effectManager.stopWaterFire();
+    } else {
       this.effectManager.stopWaterLight();
-      this.effectManager.stopWaterElectric();
-      this._steamBurnTargets.clear();
-      this._waterElectricStrikeTimer = 0;
+    }
+    if (hasWaterDarkCombo) {
+      const px = (this._installById.get('c2:물,암흑') ?? player).x, py = (this._installById.get('c2:물,암흑') ?? player).y;
       // ── 물+암흑 조합: 메일스트롬 (설치형 소용돌이) ──
       // 1단계 암흑(블랙홀)과 동일한 설치형 패턴. 한 번 펼치면 그 자리에 고정.
       // 강한 흡인 + 회전 휘말림 + 지속 데미지.
-      const maelstromRadius = 180;
+      const maelstromRadius = 180 * this.sizeMul('c2:물,암흑');
 
       if (!this._waterDarkPlaced) {
         this._waterDarkPlaced = true;
@@ -1717,10 +1811,6 @@ export class GameEngine {
       }
 
       // 1단계 암흑이 켜져 있으면 끔 (충돌 방지)
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
 
       const mhx = this._waterDarkPosX;
       const mhy = this._waterDarkPosY;
@@ -1764,19 +1854,18 @@ export class GameEngine {
       }
 
       // 개별 물/암흑 이펙트 중지
-      this.effectManager.stopWater();
-    } else if (hasWaterElectricCombo) {
-      this.effectManager.stopWaterFire();
-      this.effectManager.stopWaterLight();
-      this._steamBurnTargets.clear();
-      // 물+암흑 정지
+    } else {
       if (this._waterDarkPlaced) {
         this._waterDarkPlaced = false;
         this.effectManager.stopWaterDark();
       }
+    }
+    if (hasWaterElectricCombo) {
+      const px = (this._installById.get('c2:물,전기') ?? player).x, py = (this._installById.get('c2:물,전기') ?? player).y;
+      // 물+암흑 정지
       // ── 물+전기 조합: 감전 파도 ──
       // 느리지만 훨씬 강력. 넉백+슬로우+감전.
-      const stormRadius = 160;
+      const stormRadius = 160 * this.sizeMul('c2:물,전기');
 
       this.effectManager.startWaterElectric(px, py, stormRadius);
       this.effectManager.updateWaterElectricPosition(px, py);
@@ -1795,10 +1884,9 @@ export class GameEngine {
           // 슬로우 65%: 감전으로 강하게 둔화 — 보스 면역
           const toPlayerX = (px - e.x) / dist;
           const toPlayerY = (py - e.y) / dist;
-          const slowStrength = e.speed * 0.65;
+          const slowStrength = 0.65;
           if (!isBossType(e.type)) {
-            e.x -= toPlayerX * slowStrength;
-            e.y -= toPlayerY * slowStrength;
+            e.slow = Math.max(e.slow ?? 0, slowStrength);
           }
 
           // 감전 데미지 (45프레임마다 = ~0.75초, 느리지만 강한 한방)
@@ -1815,28 +1903,15 @@ export class GameEngine {
       if (isWaterElectricPulse) playFieldDrop(waterElectricHitCount);
 
       // 개별 물/전기 이펙트 중지
-      this.effectManager.stopWater();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
     } else {
-      this.effectManager.stopWaterFire();
-      this._steamBurnTargets.clear();
       this.effectManager.stopWaterElectric();
-      this.effectManager.stopWaterLight();
-      this._waterElectricStrikeTimer = 0;
-      // 물+암흑 정지
-      if (this._waterDarkPlaced) {
-        this._waterDarkPlaced = false;
-        this.effectManager.stopWaterDark();
-      }
-
     } // end hasWaterElectricCombo else — 물 single은 함수 끝 독립 블록으로 이동
 
     // ── 물+흙 조합 vs 흙 개별 ──
     if (hasWaterEarthCombo) {
+      const px = (this._installById.get('c2:물,흙') ?? player).x, py = (this._installById.get('c2:물,흙') ?? player).y;
       // ── 물+흙 조합: 퀵샌드 ──
-      const quicksandRadius = 170; // 흙 1단계(120)보다 확대
+      const quicksandRadius = 170 * this.sizeMul('c2:물,흙'); // 흙 1단계(120)보다 확대
 
       this.effectManager.startWaterEarth(px, py, quicksandRadius);
       this.effectManager.updateWaterEarthPosition(px, py);
@@ -1854,8 +1929,7 @@ export class GameEngine {
           const tpx3 = (px - e.x) / dist;
           const tpy3 = (py - e.y) / dist;
           if (!isBossType(e.type)) {
-            e.x -= tpx3 * e.speed * 0.88;
-            e.y -= tpy3 * e.speed * 0.88;
+            e.slow = Math.max(e.slow ?? 0, 0.88);
           }
 
           // 지속 데미지 (30프레임마다)
@@ -1868,8 +1942,6 @@ export class GameEngine {
       }
 
       // 개별 물/흙 이펙트 중지
-      this.effectManager.stopWater();
-      this.effectManager.stopEarth();
     } else {
       this.effectManager.stopWaterEarth();
 
@@ -1878,7 +1950,8 @@ export class GameEngine {
 
     // ── 물+흙+전기 3단계: 감전 퀵샌드 (Phase 3 첫 조합) ──
     if (hasWaterEarthElectricCombo) {
-      const cqRadius = 170; // 퀵샌드와 동일 반경
+      const px = (this._installById.get('c3:물,전기,흙') ?? player).x, py = (this._installById.get('c3:물,전기,흙') ?? player).y;
+      const cqRadius = 170 * this.sizeMul('c3:물,전기,흙'); // 퀵샌드와 동일 반경
       this.effectManager.startWaterEarthElectric(px, py, cqRadius);
       this.effectManager.updateWaterEarthElectricPosition(px, py);
 
@@ -1900,8 +1973,7 @@ export class GameEngine {
         const tpx = (px - e.x) / dist;
         const tpy = (py - e.y) / dist;
         if (!isBossType(e.type)) {
-          e.x -= tpx * e.speed * 0.88;
-          e.y -= tpy * e.speed * 0.88;
+          e.slow = Math.max(e.slow ?? 0, 0.88);
         }
 
         // 전기 DoT (24f마다 20뎀)
@@ -1928,14 +2000,9 @@ export class GameEngine {
 
       // 1단계 물/흙/전기 + 다른 2단계 조합 정지
       // ※ 다른 슬롯에서 같은 2원소 조합이 활성 중이면 끄지 않음
-      this.effectManager.stopWater();
-      this.effectManager.stopEarth();
-      this.effectManager.stopElectric();
       if (!hasWaterEarthCombo) this.effectManager.stopWaterEarth();
       if (!hasWaterElectricCombo) this.effectManager.stopWaterElectric();
       if (!hasEarthElectricCombo) this.effectManager.stopEarthElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
     } else {
       this.effectManager.stopWaterEarthElectric();
     }
@@ -1944,7 +2011,8 @@ export class GameEngine {
     // 쌍극자 코어 + 자기력선 + 철가루. 페이즈 사이클로 CHARGE 마킹/타격, SUSTAIN DoT,
     // RECONNECT 페이즈에 자화 적 전원에 동시 검은 번개 + 쇼크웨이브.
     if (hasEarthElectricDarkCombo) {
-      const dynamoRadius = 260;
+      const px = (this._installById.get('c3:암흑,전기,흙') ?? player).x, py = (this._installById.get('c3:암흑,전기,흙') ?? player).y;
+      const dynamoRadius = 260 * this.sizeMul('c3:암흑,전기,흙');
       this.effectManager.startEarthElectricDark(px, py, dynamoRadius);
       this.effectManager.updateEarthElectricDarkPosition(px, py);
 
@@ -2039,21 +2107,14 @@ export class GameEngine {
       }
 
       // 1단계 흙/전기/암흑 + 하위 2단계 정지
-      this.effectManager.stopEarth();
-      this.effectManager.stopElectric();
-      this.effectManager.stopDark();
-      this.effectManager.stopEarthElectric();
-      this.effectManager.stopElectricDark();
-      this.effectManager.stopEarthDark();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
     } else {
       this.effectManager.stopEarthElectricDark();
     }
 
     // ── 흙+전기 2단계: 테슬라 늪 (1단계 흙 베이스) ──
     if (hasEarthElectricCombo) {
-      const mireRadius = 150;
+      const px = (this._installById.get('c2:전기,흙') ?? player).x, py = (this._installById.get('c2:전기,흙') ?? player).y;
+      const mireRadius = 150 * this.sizeMul('c2:전기,흙');
       this.effectManager.startEarthElectric(px, py, mireRadius);
       this.effectManager.updateEarthElectricPosition(px, py);
 
@@ -2075,8 +2136,7 @@ export class GameEngine {
         const toPlayerX = (px - e.x) / dist;
         const toPlayerY = (py - e.y) / dist;
         if (!isBossType(e.type)) {
-          e.x -= toPlayerX * e.speed * 0.70;
-          e.y -= toPlayerY * e.speed * 0.70;
+          e.slow = Math.max(e.slow ?? 0, 0.70);
         }
 
         // 전기 DoT (24f마다 14뎀, 0.4초)
@@ -2096,16 +2156,13 @@ export class GameEngine {
       this.effectManager.updateEarthElectricTeslaTargets(teslaTargets2);
 
       // 1단계 흙/전기 정지 (조합이 둘 다 흡수)
-      this.effectManager.stopEarth();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
     } else {
       this.effectManager.stopEarthElectric();
     }
 
     // ── 흙+불 조합: 마그마 균열 (캐릭터 중심 동심원 3링 순차 폭발) ──
     if (hasEarthFireCombo) {
+      const px = (this._installById.get('c2:불,흙') ?? player).x, py = (this._installById.get('c2:불,흙') ?? player).y;
       this.effectManager.startEarthFire(px, py);
       this.effectManager.updateEarthFirePosition(px, py);
 
@@ -2170,14 +2227,13 @@ export class GameEngine {
       }
 
       // 개별 흙/불 정지
-      this.effectManager.stopEarth();
-      this.effectManager.stopFire();
     } else {
       this.effectManager.stopEarthFire();
     }
 
     // ── 불+빛 조합: 헬파이어 빔 (차징→발사 사이클, 빛 1단계 패턴 + 진한 빨강) ──
     if (hasFireLightCombo) {
+      const px = (this._installById.get('c2:불,빛') ?? player).x, py = (this._installById.get('c2:불,빛') ?? player).y;
       this.effectManager.startFireLight(px, py);
       this.effectManager.updateFireLightPosition(px, py);
 
@@ -2195,6 +2251,7 @@ export class GameEngine {
           beamAngle = Math.atan2(dy, dx);
         }
       }
+      beamAngle = this.aim('c2:불,빛', beamAngle);
       this.effectManager.updateFireLightDirection(beamAngle);
 
       // 발사 순간: 캐릭터에서 빔 방향 직선 위 적에게 데미지 (관통)
@@ -2229,14 +2286,13 @@ export class GameEngine {
       }
 
       // 1단계 불/빛 정지 (조합이 둘 다 흡수)
-      this.effectManager.stopFire();
-      this.effectManager.stopLight();
     } else {
       this.effectManager.stopFireLight();
     }
 
     // ── 흙+빛 조합: 풀구라이트 (결정화→균열→파쇄 발사 사이클, 다발 빔 7발) ──
     if (hasEarthLightCombo) {
+      const px = (this._installById.get('c2:빛,흙') ?? player).x, py = (this._installById.get('c2:빛,흙') ?? player).y;
       this.effectManager.startEarthLight(px, py);
       this.effectManager.updateEarthLightPosition(px, py);
 
@@ -2254,6 +2310,7 @@ export class GameEngine {
           beamAngle = Math.atan2(dy, dx);
         }
       }
+      beamAngle = this.aim('c2:빛,흙', beamAngle);
       this.effectManager.updateEarthLightDirection(beamAngle);
 
       // 발사 순간: 7발 동시 데미지 (메인 1 + 분산 6)
@@ -2325,14 +2382,13 @@ export class GameEngine {
       }
 
       // 1단계 흙/빛 정지 (조합이 둘 다 흡수)
-      this.effectManager.stopEarth();
-      this.effectManager.stopLight();
     } else {
       this.effectManager.stopEarthLight();
     }
 
     // ── 빛+암흑 조합: 초신성 (Supernova — 두 원 충돌 → 거대 폭발 + 사방 빔 16발) ──
     if (hasLightDarkCombo) {
+      const px = (this._installById.get('c2:빛,암흑') ?? player).x, py = (this._installById.get('c2:빛,암흑') ?? player).y;
       this.effectManager.startLightDark(px, py);
       this.effectManager.updateLightDarkPosition(px, py);
 
@@ -2410,17 +2466,13 @@ export class GameEngine {
       }
 
       // 1단계 빛/암흑 정지 (조합이 둘 다 흡수)
-      this.effectManager.stopLight();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
     } else {
       this.effectManager.stopLightDark();
     }
 
     // ── 흙+암흑 조합: 유성우 (Meteor Shower — 지속형 다중 운석 낙하) ──
     if (hasEarthDarkCombo) {
+      const px = (this._installById.get('c2:암흑,흙') ?? player).x, py = (this._installById.get('c2:암흑,흙') ?? player).y;
       this.effectManager.startEarthDark(px, py);
       this.effectManager.updateEarthDarkPosition(px, py);
 
@@ -2468,17 +2520,13 @@ export class GameEngine {
       }
 
       // 1단계 흙/암흑 정지 (조합이 둘 다 흡수)
-      this.effectManager.stopEarth();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
     } else {
       this.effectManager.stopEarthDark();
     }
 
     // ── 불+암흑 조합: 항성 붕괴 (응축→임계→폭발→잔류 사이클) ──
     if (hasFireDarkCombo) {
+      const px = (this._installById.get('c2:불,암흑') ?? player).x, py = (this._installById.get('c2:불,암흑') ?? player).y;
       this.effectManager.startFireDark(px, py);
       this.effectManager.updateFireDarkPosition(px, py);
 
@@ -2587,11 +2635,6 @@ export class GameEngine {
       }
 
       // 개별 불/암흑 정지 (조합이 둘 다 흡수)
-      this.effectManager.stopFire();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
       // 폭발 위치 잠금 중에는 1단계 암흑 잠금도 풀어둠 (다음 사이클이 새 위치에서 시작)
     } else {
       this.effectManager.stopFireDark();
@@ -2603,6 +2646,7 @@ export class GameEngine {
     // COVERING 후반~TOTALITY 동안 적 스턴 + 조석 흡인
     // CORONA_BURST 1프레임에 120뎀 광역 + 넉백
     if (hasWaterLightDarkCombo) {
+      const px = (this._installById.get('c3:물,빛,암흑') ?? player).x, py = (this._installById.get('c3:물,빛,암흑') ?? player).y;
       this.effectManager.startWaterLightDark(px, py);
       this.effectManager.updateWaterLightDarkPosition(px, py);
 
@@ -2681,15 +2725,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지 — 개기일식이 물/빛/암흑 모두 흡수
-      this.effectManager.stopWater();
-      this.effectManager.stopLight();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
-      this.effectManager.stopWaterLight();
-      this.effectManager.stopWaterDark();
-      this.effectManager.stopLightDark();
     } else {
       this.effectManager.stopWaterLightDark();
     }
@@ -2699,6 +2734,7 @@ export class GameEngine {
     // CONVERGE/SILENCE/FLASH 동안 모든 적 stunFrames + 특이점 lerp
     // EXPLODE 1프레임에 200뎀 광역 + 넉백
     if (hasFireLightDarkCombo) {
+      const px = (this._installById.get('c3:불,빛,암흑') ?? player).x, py = (this._installById.get('c3:불,빛,암흑') ?? player).y;
       this.effectManager.startFireLightDark(px, py);
       // ★ 매 프레임 특이점을 캐릭터 위치로 갱신 — 비대칭 수렴 방지 (하단/오른쪽 치우침 해결)
       this.effectManager.updateFireLightDarkPosition(px, py);
@@ -2778,15 +2814,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지 — 빅뱅이 불/빛/암흑 모두 흡수
-      this.effectManager.stopFire();
-      this.effectManager.stopLight();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
-      this.effectManager.stopFireLight();
-      this.effectManager.stopFireDark();
-      this.effectManager.stopLightDark();
     } else {
       this.effectManager.stopFireLightDark();
     }
@@ -2795,6 +2822,7 @@ export class GameEngine {
     // 물+빛+전기(Prism Cascade) 구조 미러링. 팔레트만 다크 퍼플, 임팩트는 5초 지속 작은 중력장.
     //   상시 수렴 → chargeT 완료 → 최대 20마리 유도 암흑 레이저 → 명중 시 체인 + 중력장 스폰
     if (hasLightElectricDarkCombo) {
+      const px = (this._installById.get('c3:빛,암흑,전기') ?? player).x, py = (this._installById.get('c3:빛,암흑,전기') ?? player).y;
       this.effectManager.startLightElectricDark(px, py);
       this.effectManager.updateLightElectricDarkPosition(px, py);
 
@@ -2915,17 +2943,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지 — 별자리 재단이 빛/전기/암흑 모두 흡수
-      this.effectManager.stopLight();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
-      this.effectManager.stopLightElectric();
-      this.effectManager.stopElectricDark();
-      this.effectManager.stopLightDark();
     } else {
       this.effectManager.stopLightElectricDark();
     }
@@ -2935,6 +2952,7 @@ export class GameEngine {
     // 매 프레임: 가까운 크랙 라인으로 약한 끌어당김 (lerp 0.028)
     // 주기적 버스트 (~2.17초): X 전체 펑 + 크랙 근접 적 광역 피해 + 외측 넉백
     if (hasEarthFireDarkCombo) {
+      const px = (this._installById.get('c3:불,암흑,흙') ?? player).x, py = (this._installById.get('c3:불,암흑,흙') ?? player).y;
       this.effectManager.startEarthFireDark(px, py);
       this.effectManager.updateEarthFireDarkPosition(px, py);
 
@@ -3056,15 +3074,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지 — 심연균열이 흙/불/암흑 모두 흡수
-      this.effectManager.stopEarth();
-      this.effectManager.stopFire();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
-      this.effectManager.stopEarthFire();
-      this.effectManager.stopFireDark();
-      this.effectManager.stopEarthDark();
     } else {
       this.effectManager.stopEarthFireDark();
     }
@@ -3073,6 +3082,7 @@ export class GameEngine {
     // 핵분열 연쇄반응: 1→3→9→... 다분기 동시 폭발.
     // 암흑 마킹 → 화염 폭발 → 전기 아크 3갈래 전이 → 각각 마킹 → 폭발 → ...
     if (hasFireElectricDarkCombo) {
+      const px = (this._installById.get('c3:불,암흑,전기') ?? player).x, py = (this._installById.get('c3:불,암흑,전기') ?? player).y;
       this.effectManager.startFireElectricDark();
 
       const FED_MARK_FIRST = 40;   // 첫 마크 대기 (프레임) — 암흑 마크 충분히 보임
@@ -3208,17 +3218,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지 — 연쇄 폭뢰가 불/전기/암흑 모두 흡수
-      this.effectManager.stopFire();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
-      this.effectManager.stopFireElectric();
-      this.effectManager.stopFireDark();
-      this.effectManager.stopElectricDark();
     } else {
       this.effectManager.stopFireElectricDark();
       this._fedPending = [];
@@ -3232,6 +3231,7 @@ export class GameEngine {
     // CONVERGE: 블랙홀이 흙+몬스터 흡인, 광자 급격 수렴
     // FLASH: 섬광 90뎀 + 넉백 35
     if (hasEarthLightDarkCombo) {
+      const px = (this._installById.get('c3:빛,암흑,흙') ?? player).x, py = (this._installById.get('c3:빛,암흑,흙') ?? player).y;
       // 시전 위치에서 시작 (따라다니지 않음)
       this.effectManager.startEarthLightDark(px, py);
 
@@ -3293,15 +3293,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지
-      this.effectManager.stopEarth();
-      this.effectManager.stopLight();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
-      this.effectManager.stopEarthLight();
-      this.effectManager.stopEarthDark();
-      this.effectManager.stopLightDark();
     } else {
       this.effectManager.stopEarthLightDark();
     }
@@ -3309,6 +3300,7 @@ export class GameEngine {
     // ── 물+불+전기 3단계: 증기폭뢰 (Steam Thunderbolt) ──
     // 증기 압력 축적(PRESSURE) → 임계 압축(CRITICAL) → 전기 방전 대폭발(RELEASE)
     if (hasWaterFireElectricCombo) {
+      const px = (this._installById.get('c3:물,불,전기') ?? player).x, py = (this._installById.get('c3:물,불,전기') ?? player).y;
       this.effectManager.startWaterFireElectric(px, py);
       this.effectManager.updateWaterFireElectricPosition(px, py);
 
@@ -3417,17 +3409,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopFire();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopWaterFire();
-      this.effectManager.stopWaterElectric();
-      this.effectManager.stopFireElectric();
-      this._fireElectricTimer = 0;
-      this._fireElectricChainNodes = [];
-      this._fireElectricPendingExplosions = [];
     } else {
       this.effectManager.stopWaterFireElectric();
     }
@@ -3435,6 +3416,7 @@ export class GameEngine {
     // ── 물+흙+불 3단계: 원소 유성우 (Elemental Meteor Storm) ──
     // 불 유성 → 마그마 장판 DoT, 물 유성 → 파동 넉백
     if (hasWaterEarthFireCombo) {
+      const px = (this._installById.get('c3:물,불,흙') ?? player).x, py = (this._installById.get('c3:물,불,흙') ?? player).y;
       this.effectManager.startWaterEarthFire(px, py);
       this.effectManager.updateWaterEarthFirePosition(px, py);
 
@@ -3505,9 +3487,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지 — 다른 슬롯에서 같은 2원소 조합이 활성 중이면 유지
-      this.effectManager.stopWater();
-      this.effectManager.stopEarth();
-      this.effectManager.stopFire();
       if (!hasWaterEarthCombo) this.effectManager.stopWaterEarth();
       if (!hasWaterFireCombo) this.effectManager.stopWaterFire();
       if (!hasEarthFireCombo) this.effectManager.stopEarthFire();
@@ -3518,6 +3497,7 @@ export class GameEngine {
     // ── 흙+불+전기 3단계: 화산뇌 (Volcanic Thunder) ──
     // 유성우 패턴 (연속 운석 낙하) + 불색 + 착탄 시 전기 체인 확산
     if (hasEarthFireElectricCombo) {
+      const px = (this._installById.get('c3:불,전기,흙') ?? player).x, py = (this._installById.get('c3:불,전기,흙') ?? player).y;
       this.effectManager.startEarthFireElectric(px, py);
       this.effectManager.updateEarthFireElectricPosition(px, py);
 
@@ -3593,17 +3573,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지
-      this.effectManager.stopEarth();
-      this.effectManager.stopFire();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopEarthFire();
-      this.effectManager.stopEarthElectric();
-      this.effectManager.stopFireElectric();
-      this._fireElectricTimer = 0;
-      this._fireElectricChainNodes = [];
-      this._fireElectricPendingExplosions = [];
     } else {
       this.effectManager.stopEarthFireElectric();
     }
@@ -3612,6 +3581,7 @@ export class GameEngine {
     // 5초 사이클: WARNING(25f) → FALLING(55f) → EMBEDDED(80f, 진동 전조) → DETONATION(70f) → RESTING(70f)
     // DETONATION 진입 1프레임에만 광역 데미지/스턴/넉백 발동.
     if (hasEarthFireLightCombo) {
+      const px = (this._installById.get('c3:불,빛,흙') ?? player).x, py = (this._installById.get('c3:불,빛,흙') ?? player).y;
       this.effectManager.startEarthFireLight(px, py);
       this.effectManager.updateEarthFireLightPosition(px, py);
 
@@ -3652,12 +3622,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지
-      this.effectManager.stopEarth();
-      this.effectManager.stopFire();
-      this.effectManager.stopLight();
-      this.effectManager.stopEarthFire();
-      this.effectManager.stopFireLight();
-      this.effectManager.stopEarthLight();
     } else {
       this.effectManager.stopEarthFireLight();
     }
@@ -3665,6 +3629,7 @@ export class GameEngine {
     // ── 물+흙+암흑 3단계: 은하 소용돌이 (Galactic Vortex) ──
     // 설치형 — 영역 내 적은 중심 lerp + swirl 회전, 코어 닿으면 즉사
     if (hasWaterEarthDarkCombo) {
+      const px = (this._installById.get('c3:물,암흑,흙') ?? player).x, py = (this._installById.get('c3:물,암흑,흙') ?? player).y;
       this.effectManager.startWaterEarthDark(px, py);
       this.effectManager.updateWaterEarthDarkPosition(px, py);
 
@@ -3711,9 +3676,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지 — 다른 슬롯에서 같은 2원소 조합이 활성 중이면 유지
-      this.effectManager.stopWater();
-      this.effectManager.stopEarth();
-      this.effectManager.stopDark();
       if (!hasWaterEarthCombo) this.effectManager.stopWaterEarth();
       if (!hasWaterDarkCombo) this.effectManager.stopWaterDark();
       if (!hasEarthDarkCombo) this.effectManager.stopEarthDark();
@@ -3726,6 +3688,7 @@ export class GameEngine {
     // → 각 레이저 유도 비행 → 명중 → 3원소 임팩트 + 몬스터간 전기 체인 확산
     // → 반복 (돔 유지)
     if (hasWaterLightElectricCombo) {
+      const px = (this._installById.get('c3:물,빛,전기') ?? player).x, py = (this._installById.get('c3:물,빛,전기') ?? player).y;
       this.effectManager.startWaterLightElectric(px, py);
       this.effectManager.updateWaterLightElectricPosition(px, py);
 
@@ -3823,14 +3786,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopLight();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopWaterLight();
-      this.effectManager.stopWaterElectric();
-      this.effectManager.stopLightElectric();
     } else {
       this.effectManager.stopWaterLightElectric();
     }
@@ -3838,6 +3793,7 @@ export class GameEngine {
     // ── 불+빛+전기 3단계: 솔라 폭주 (Solar Ascension) ──
     // 프리즘 캐스케이드 패턴 미러링 — 미니 태양 + 코로나 링 + 플라즈마 웜 (사인 곡선 유도) + 체인 확산
     if (hasFireLightElectricCombo) {
+      const px = (this._installById.get('c3:불,빛,전기') ?? player).x, py = (this._installById.get('c3:불,빛,전기') ?? player).y;
       this.effectManager.startFireLightElectric(px, py);
       this.effectManager.updateFireLightElectricPosition(px, py);
 
@@ -3935,14 +3891,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지
-      this.effectManager.stopFire();
-      this.effectManager.stopLight();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopFireLight();
-      this.effectManager.stopFireElectric();
-      this.effectManager.stopLightElectric();
     } else {
       this.effectManager.stopFireLightElectric();
     }
@@ -3952,6 +3900,7 @@ export class GameEngine {
     // 각 빗방울은 가까운 적 방향으로 미세 호밍 (rule 5 내장), 낙하 중 빨→주→노→초→파→남→보 색 순환.
     // 적 히트 시 수평 방사 폭발 (파편 + 무지개 스파크 + 물방울 + 링), 기둥 X.
     if (hasWaterFireLightCombo) {
+      const px = (this._installById.get('c3:물,불,빛') ?? player).x, py = (this._installById.get('c3:물,불,빛') ?? player).y;
       this.effectManager.startWaterFireLight(px, py);
       this.effectManager.updateWaterFireLightPosition(px, py);
       this.effectManager.updateWaterFireLightHoming(1, enemies);
@@ -3974,13 +3923,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopFire();
-      this.effectManager.stopLight();
-      this.effectManager.stopWaterFire();
-      this._steamBurnTargets.clear();
-      this.effectManager.stopWaterLight();
-      this.effectManager.stopFireLight();
     } else {
       this.effectManager.stopWaterFireLight();
     }
@@ -3990,6 +3932,7 @@ export class GameEngine {
     // 사슬이 범위 내 적에게 연결 (최대 8개, 랜덤 선택) → 구름(=플레이어) 방향으로 끌어당김
     // 연결 중 DoT 7/14f. 플레이어 너무 가까워지면(44px) 구름이 삼킴 + 보너스 40 피해.
     if (hasWaterFireDarkCombo) {
+      const px = (this._installById.get('c3:물,불,암흑') ?? player).x, py = (this._installById.get('c3:물,불,암흑') ?? player).y;
       this.effectManager.startWaterFireDark(px, py);
       this.effectManager.updateWaterFireDarkPosition(px, py);
       this.effectManager.updateWaterFireDarkPull(1, enemies);
@@ -4004,10 +3947,9 @@ export class GameEngine {
         const dxp = px - e.x;
         const dyp = py - e.y;
         const dist = Math.sqrt(dxp * dxp + dyp * dyp) || 1;
-        const slowStrength = e.speed * 0.55;
+        const slowStrength = 0.55;
         if (!isBossType(e.type)) {
-          e.x -= (dxp / dist) * slowStrength;
-          e.y -= (dyp / dist) * slowStrength;
+          e.slow = Math.max(e.slow ?? 0, slowStrength);
         }
       }
 
@@ -4023,15 +3965,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopFire();
-      this.effectManager.stopDark();
-      this._darkPlaced = false;
-      this.effectManager.stopWaterFire();
-      this._steamBurnTargets.clear();
-      this.effectManager.stopWaterDark();
-      this._waterDarkPlaced = false;
-      this.effectManager.stopFireDark();
     } else {
       this.effectManager.stopWaterFireDark();
     }
@@ -4040,6 +3973,7 @@ export class GameEngine {
     // 설치형 — 첫 활성 시 플레이어 위치에 토네이도가 꽂혀서 고정.
     // 흡인(260px) + 중심강타(28) + DoT(6/14f) + 천천히 전이되는 체인 번개(45f주기, 4hop 10f딜레이).
     if (hasWaterElectricDarkCombo) {
+      const px = (this._installById.get('c3:물,암흑,전기') ?? player).x, py = (this._installById.get('c3:물,암흑,전기') ?? player).y;
       if (!this._waterElectricDarkPlaced) {
         this._waterElectricDarkPlaced = true;
         this._waterElectricDarkPosX = px;
@@ -4059,17 +3993,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지
-      this.effectManager.stopWater();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopDark();
-      this._darkPlaced = false;
-      this.effectManager.stopWaterElectric();
-      this._waterElectricStrikeTimer = 0;
-      this.effectManager.stopWaterDark();
-      this._waterDarkPlaced = false;
-      this.effectManager.stopElectricDark();
     } else {
       if (this._waterElectricDarkPlaced) {
         this._waterElectricDarkPlaced = false;
@@ -4081,6 +4004,7 @@ export class GameEngine {
     // 설치형 — 첫 활성 시 플레이어 위치에 선인장이 솟아오름.
     // 가시 30+개에서 시안/금색 호밍 레이저 13발/초 빠르게 격발 (촥촥촥촥), 적당 22 데미지.
     if (hasWaterEarthLightCombo) {
+      const px = (this._installById.get('c3:물,빛,흙') ?? player).x, py = (this._installById.get('c3:물,빛,흙') ?? player).y;
       if (!this._waterEarthLightPlaced) {
         this._waterEarthLightPlaced = true;
         this._waterEarthLightPosX = px;
@@ -4101,9 +4025,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 정지 — 다른 슬롯에서 같은 2원소 조합이 활성 중이면 유지
-      this.effectManager.stopWater();
-      this.effectManager.stopEarth();
-      this.effectManager.stopLight();
       if (!hasWaterEarthCombo) this.effectManager.stopWaterEarth();
       if (!hasWaterLightCombo) this.effectManager.stopWaterLight();
       if (!hasEarthLightCombo) this.effectManager.stopEarthLight();
@@ -4120,6 +4041,7 @@ export class GameEngine {
     // 각 크리스탈이 빠른 충전으로 유도 미사일 "푱푱푱푱" 발사
     // 전기 벽에 닿으면 강한 슬로우 + DoT + 체인 확산
     if (hasEarthLightElectricCombo) {
+      const px = (this._installById.get('c3:빛,전기,흙') ?? player).x, py = (this._installById.get('c3:빛,전기,흙') ?? player).y;
       this.effectManager.startEarthLightElectric(px, py);
       this.effectManager.updateEarthLightElectricPosition(px, py);
 
@@ -4293,8 +4215,7 @@ export class GameEngine {
             if (edist > 0.1 && !isBossType(e.type)) {
               const toPlayerX = (px - e.x) / edist;
               const toPlayerY = (py - e.y) / edist;
-              e.x -= toPlayerX * e.speed * WALL_SLOW;
-              e.y -= toPlayerY * e.speed * WALL_SLOW;
+              e.slow = Math.max(e.slow ?? 0, WALL_SLOW);
             }
           }
 
@@ -4366,14 +4287,6 @@ export class GameEngine {
       }
 
       // 하위 이펙트 전부 정지
-      this.effectManager.stopEarth();
-      this.effectManager.stopLight();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopEarthLight();
-      this.effectManager.stopEarthElectric();
-      this.effectManager.stopLightElectric();
     } else {
       this._crystalPulseTimer = 0;
       this.effectManager.stopEarthLightElectric();
@@ -4384,13 +4297,10 @@ export class GameEngine {
     // ── 빛+전기 조합 vs 개별 (hasLightElectricCombo는 상단 플래그 섹션에서 선언) ──
 
     if (hasFireElectricCombo) {
+      const px = (this._installById.get('c2:불,전기') ?? player).x, py = (this._installById.get('c2:불,전기') ?? player).y;
       // ── 불+전기 조합: 체인 봄버 ──
       // 푸른 전기 체인 → 적에 도달 후 10f 시차 → 적 위치마다 화염 폭발 다중
       // 1단계 빛/전기 정지
-      this.effectManager.stopLightElectric();
-      this.effectManager.stopElectric();
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
 
       const CHAIN_NODE_MAX_TRAVEL = 120; // 1프레임에 적이 이동할 수 있는 거리 임계 (이상이면 풀 재사용 의심)
       const CHAIN_RANGE = 400;
@@ -4546,6 +4456,7 @@ export class GameEngine {
     }
 
     if (hasLightElectricCombo) {
+      const px = (this._installById.get('c2:빛,전기') ?? player).x, py = (this._installById.get('c2:빛,전기') ?? player).y;
       // ── 빛+전기 조합: 프리즘 방전 (금빛 체인 라이트닝) ──
       const chainRange = 500;     // 전기 1단계(400)보다 넓음
       const chainHopRange = 220;  // 전기 1단계(180)보다 넓음
@@ -4630,9 +4541,7 @@ export class GameEngine {
       }
 
       // 개별 빛/전기 이펙트 중지
-      this.effectManager.stopLight();
       this._electricTimer = 0;
-      this.effectManager.stopElectric();
     } else {
       // 조합 아닐 때 조합 이펙트 중지
       this.effectManager.stopLightElectric();
@@ -4644,6 +4553,7 @@ export class GameEngine {
     // 슬롯이 모두 전기일 때만 발동. 매 BURST_INTERVAL마다 캐릭터에서 가까운 N명 적에게
     // 동시 1단계 체인 발사 (각 5연쇄). 1단계 fireChain 패턴을 N개 그룹 동시 실행.
     if (hasElectricUltimate) {
+      const px = (this._installById.get('ult:전기') ?? player).x, py = (this._installById.get('ult:전기') ?? player).y;
       const BURST_INTERVAL = 30;        // 0.5초 주기
       const CHAIN_GROUPS = 8;           // 사방 동시 체인 수
       const CHAIN_HOPS = 5;             // 각 체인 5연쇄 (1단계와 동일)
@@ -4792,6 +4702,7 @@ export class GameEngine {
     // ── 불 × 3 (AAA) — 태양 (캐릭터 머리 위 구체 + 사방 화염 유성우) ──
     // 슬롯이 모두 불일 때만 발동. 캐릭터 따라다니는 태양 + 매 30f마다 사방 10발 발사체 분출.
     if (hasFireUltimate) {
+      const px = (this._installById.get('ult:불') ?? player).x, py = (this._installById.get('ult:불') ?? player).y;
       if (!this._fireUltimateActive) {
         this.effectManager.startFireUltimate(px, py);
         this._fireUltimateActive = true;
@@ -4842,6 +4753,7 @@ export class GameEngine {
     // 슬롯이 모두 물일 때만 발동. 캐릭터 위치 잠금. 파도가 0→350px 확장하면서
     // 적을 외측으로 강하게 밀어내고, 350px 도달 시 그 자리에서 광역 폭발.
     if (hasWaterUltimate) {
+      const px = (this._installById.get('ult:물') ?? player).x, py = (this._installById.get('ult:물') ?? player).y;
       if (!this._waterUltimateActive) {
         this.effectManager.startWaterUltimate(px, py);
         this._waterUltimateActive = true;
@@ -4928,6 +4840,7 @@ export class GameEngine {
     // 슬롯이 모두 빛일 때만 발동. 캐릭터 머리 위 코어에서 매 볼리마다 가까운 N명 적을 잠그고
     // **1프레임에 1발씩** 우수수 캐스케이드 발사. 적중 시 단일 타겟 데미지.
     if (hasLightUltimate) {
+      const px = (this._installById.get('ult:빛') ?? player).x, py = (this._installById.get('ult:빛') ?? player).y;
       const BOLTS_PER_VOLLEY = 10;     // 한 볼리당 발사체 수 (가까운 N명)
       const VOLLEY_REST_FRAMES = 4;    // 볼리 종료 후 다음 볼리까지 쉼 (총 사이클 ≈ 14f)
       const TARGET_RANGE = 800;        // 적 탐색 범위
@@ -5041,6 +4954,7 @@ export class GameEngine {
     // 슬롯이 모두 흙일 때만 발동. 사이클: 30f BURSTING (6발 spawn) → 100f REST → 반복.
     // 각 운석이 사선으로 떨어져 착탄 → 광역 데미지/스턴/넉백 + wavy ring 일렁거림.
     if (hasEarthUltimate) {
+      const px = (this._installById.get('ult:흙') ?? player).x, py = (this._installById.get('ult:흙') ?? player).y;
       const METEOR_DAMAGE = 45;          // 운석 1발당 데미지 (중간 사이즈)
       const DAMAGE_RADIUS = 100;         // 광역 데미지
       const KNOCKBACK_MAX = 18;
@@ -5101,7 +5015,8 @@ export class GameEngine {
     // 시각: GLSL 중력 렌즈 + 강착원반 + 사건의 지평선 (DarkUltimateEffect 그대로)
     // 거동: 거대한 반경 + 강한 흡인 + 강한 DoT
     if (hasDarkUltimate) {
-      const ultRadius = 200;
+      const px = (this._installById.get('ult:암흑') ?? player).x, py = (this._installById.get('ult:암흑') ?? player).y;
+      const ultRadius = 200 * this.sizeMul('ult:암흑');
       if (!this._darkUltimatePlaced) {
         this._darkUltimatePlaced = true;
         this._darkUltimatePosX = px;
@@ -5145,6 +5060,7 @@ export class GameEngine {
 
     // ── 전기+암흑 조합: 자기장 폭풍 (충전→재연결→폭발→재형성 사이클) ──
     if (hasElectricDarkCombo) {
+      const px = (this._installById.get('c2:암흑,전기') ?? player).x, py = (this._installById.get('c2:암흑,전기') ?? player).y;
       this.effectManager.startElectricDark(px, py);
       this.effectManager.updateElectricDarkPosition(px, py);
 
@@ -5255,13 +5171,6 @@ export class GameEngine {
       }
 
       // 1단계 전기/암흑 정지 (조합이 둘 다 흡수)
-      this._electricTimer = 0;
-      this._electricChainNodes = [];
-      this.effectManager.stopElectric();
-      if (this._darkPlaced) {
-        this._darkPlaced = false;
-        this.effectManager.stopDark();
-      }
     } else {
       this.effectManager.stopElectricDark();
     }
@@ -5275,7 +5184,8 @@ export class GameEngine {
     // ── 물 1단계 (동심원 파동) ──
     // 슬로우 + 주기적 넉백 펄스 (매 30프레임 반경 바깥으로 밀어냄)
     if (activeEffects.has('s1:물')) {
-      const waterRadius = 130;
+      const px = (this._installById.get('s1:물') ?? player).x, py = (this._installById.get('s1:물') ?? player).y;
+      const waterRadius = 130 * this.sizeMul('s1:물');
       const pulseFrame = this.state.frameCount % 30 === 0;
       this.effectManager.startWater(px, py, waterRadius);
       this.effectManager.updateWaterPosition(px, py);
@@ -5293,8 +5203,7 @@ export class GameEngine {
           const tpy = (py - e.y) / dist;
           // 지속 슬로우/카운터 푸시 (0.6 → 0.85) — 보스 면역
           if (!isBossType(e.type)) {
-            e.x -= tpx * e.speed * 0.85;
-            e.y -= tpy * e.speed * 0.85;
+            e.slow = Math.max(e.slow ?? 0, 0.85);
           }
           if (pulseFrame) {
             // 주기적 넉백 펄스 — 반경 바깥으로 24px 순간 이동 (보스 면역)
@@ -5317,7 +5226,8 @@ export class GameEngine {
     // ── 흙 1단계 (모래지옥 장판) ──
     // 퀵샌드 스타일 강한 슬로우 (기존 0.4 → 0.7) + 주기적 끌어당김 펄스
     if (activeEffects.has('s1:흙')) {
-      const earthRadius = 130;
+      const px = (this._installById.get('s1:흙') ?? player).x, py = (this._installById.get('s1:흙') ?? player).y;
+      const earthRadius = 130 * this.sizeMul('s1:흙');
       const pulseFrame = this.state.frameCount % 30 === 0;
       this.effectManager.startEarth(px, py, earthRadius);
       this.effectManager.updateEarthPosition(px, py);
@@ -5335,8 +5245,7 @@ export class GameEngine {
           const toPlayerY = (py - e.y) / dist;
           // 강한 슬로우: 적이 플레이어 쪽으로 이동하는 속도를 90% 상쇄 (거의 정지) — 보스 면역
           if (!isBossType(e.type)) {
-            e.x -= toPlayerX * e.speed * 0.9;
-            e.y -= toPlayerY * e.speed * 0.9;
+            e.slow = Math.max(e.slow ?? 0, 0.9);
           }
           if (pulseFrame) {
             e.hp -= 6;
@@ -5353,6 +5262,7 @@ export class GameEngine {
 
     // ── 불 1단계 (화염방사기) ──
     if (activeEffects.has('s1:불')) {
+      const px = (this._installById.get('s1:불') ?? player).x, py = (this._installById.get('s1:불') ?? player).y;
       const fireRange = 700;
       const coneHalfAngle = Math.PI / 16;
       let fireAngle = Math.atan2(this.facingY, this.facingX);
@@ -5370,6 +5280,7 @@ export class GameEngine {
           fireAngle = Math.atan2(dy, dx);
         }
       }
+      fireAngle = this.aim('s1:불', fireAngle);
       this.effectManager.startFire(px, py, fireRange, fireAngle);
       this.effectManager.updateFirePosition(px, py);
       this.effectManager.updateFireDirection(fireAngle);
@@ -5402,6 +5313,7 @@ export class GameEngine {
 
     // ── 빛 1단계 (레이저 빔) ──
     if (activeEffects.has('s1:빛')) {
+      const px = (this._installById.get('s1:빛') ?? player).x, py = (this._installById.get('s1:빛') ?? player).y;
       const beamRange = 2000;
       const beamWidth = 20;
       let lightAngle = Math.atan2(this.facingY, this.facingX);
@@ -5418,6 +5330,7 @@ export class GameEngine {
       }
       this.effectManager.startLight(px, py);
       this.effectManager.updateLightPosition(px, py);
+      lightAngle = this.aim('s1:빛', lightAngle);
       this.effectManager.updateLightDirection(lightAngle);
       if (this.effectManager.lightBeamFired()) {
         const angle = this.effectManager.lightBeamAngle();
@@ -5448,6 +5361,7 @@ export class GameEngine {
     // ── 전기 1단계 (감전 체인) ──
     // 콤보가 _electricTimer / _electricChainNodes를 리셋해도 단일은 별도 변수로 독립 구동
     if (activeEffects.has('s1:전기')) {
+      const px = (this._installById.get('s1:전기') ?? player).x, py = (this._installById.get('s1:전기') ?? player).y;
       this._electricSingleTimer += 1;
       if (this._electricSingleTimer >= 120) {
         this._electricSingleTimer = 0;
@@ -5525,7 +5439,8 @@ export class GameEngine {
     // ── 암흑 1단계 (미니 중력 우물 — 설치형) ──
     // 콤보가 _darkPlaced를 건드려도 단일은 별도 설치 상태로 독립 관리
     if (activeEffects.has('s1:암흑')) {
-      const darkRadius = 90;
+      const px = (this._installById.get('s1:암흑') ?? player).x, py = (this._installById.get('s1:암흑') ?? player).y;
+      const darkRadius = 90 * this.sizeMul('s1:암흑');
       if (!this._darkSinglePlaced) {
         this._darkSinglePlaced = true;
         this._darkSinglePosX = px;
@@ -5575,89 +5490,52 @@ export class GameEngine {
       this.state.wave++;
       this.state.waveTimer = WAVE_DURATION;
       this.state.waveAnnounceTimer = 90;
+      // 5웨이브마다 원소 보스 등장
+      if (this.state.wave % 5 === 0) this.spawnQueuedBoss();
     }
   }
 
   private autoAttack() {
     const { player, enemies, projectiles } = this.state;
+    const buffs = this.playerBuffs;
 
     this.state.autoAttackTimer++;
-    if (this.state.autoAttackTimer < AUTO_ATTACK_INTERVAL) return;
+    const interval = Math.max(6, Math.round(22 / (player.stats.atkSpeedMul * (1 + buffs.spd * 0.22))));
+    if (this.state.autoAttackTimer < interval) return;
+
+    // 기본탄은 항상 가까운 적에게 자동으로 나간다. 탄수 강화 1개당 한 발씩 더 (다음으로 가까운 적에게).
+    const range = 560;
+    const want = 1 + buffs.multi;
+    const picks: number[] = [];
+    const dists: number[] = [];
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.active) continue;
+      const dx = e.x - player.x;
+      const dy = e.y - player.y;
+      const d = dx * dx + dy * dy;
+      if (d > range * range) continue;
+      let pos = picks.length;
+      while (pos > 0 && dists[pos - 1] > d) pos--;
+      if (pos >= want) continue;
+      picks.splice(pos, 0, i);
+      dists.splice(pos, 0, d);
+      if (picks.length > want) { picks.pop(); dists.pop(); }
+    }
+    if (picks.length === 0) return;
     this.state.autoAttackTimer = 0;
-
-    // 슬롯에 채워진 원소들 수집 (완성된 무기 슬롯 제외, 진행 중인 슬롯만)
-    const filledElements: ElementType[] = [];
-    for (const slot of player.weaponSlots) {
-      if (slot.weapon) continue; // 완성된 슬롯은 무기 시스템이 처리
-      for (const el of slot.elements) {
-        if (el) filledElements.push(el);
-      }
+    const dmgMul = player.stats.damageMul * (1 + buffs.dmg * 0.25);
+    for (let k = 0; k < want; k++) {
+      const e = enemies[picks[k % picks.length]];
+      const crit = Math.random() < player.stats.critChance ? 2 : 1;
+      // 같은 적에게 여러 발이면 살짝 벌려서 쏜다
+      const spread = k >= picks.length ? (k - picks.length + 1) * 26 : 0;
+      fireProjectile(projectiles, player.x, player.y, e.x + spread, e.y - spread, 22 * dmgMul * crit, 0x0f172a, 9, 5, 1);
     }
-
-    // 가장 가까운 적 찾기
-    const findNearest = () => {
-      let idx = -1, dist = Infinity;
-      for (let i = 0; i < enemies.length; i++) {
-        if (!enemies[i].active) continue;
-        const dx = enemies[i].x - player.x;
-        const dy = enemies[i].y - player.y;
-        const d = dx * dx + dy * dy;
-        if (d < dist) { dist = d; idx = i; }
-      }
-      return { idx, dist };
-    };
-
-    const range = 400;
-    const { idx: nearestIdx, dist: nearestDist } = findNearest();
-
-    // 원소가 없으면 기본 검정 투사체 (데미지 20 — 첫 원소 획득 전까지 주력)
-    if (filledElements.length === 0) {
-      if (nearestIdx >= 0 && nearestDist <= range * range) {
-        const e = enemies[nearestIdx];
-        fireProjectile(projectiles, player.x, player.y, e.x, e.y, 20, 0x000000, 5, 4);
-      }
-      return;
-    }
-
-    // 원소별 공격 패턴
-    const elColorMap: Record<string, number> = {
-      '빛': 0xfef08a, '암흑': 0x7c3aed, '흙': 0xa16207,
-      '불': 0xef4444, '물': 0x3b82f6, '전기': 0xa78bfa,
-    };
-
-    for (const el of filledElements) {
-      const color = elColorMap[el] || 0xFFFFFF;
-
-      switch (el) {
-        case '물': {
-          // 물: updateElementEffects()에서 매 프레임 처리. 여기서는 아무것도 안 함.
-          break;
-        }
-        case '흙': {
-          // 흙: updateElementEffects()에서 매 프레임 처리. 여기서는 아무것도 안 함.
-          break;
-        }
-        case '전기': {
-          // 전기: updateElementEffects()에서 처리.
-          break;
-        }
-        case '불': {
-          // 불: updateElementEffects()에서 매 프레임 처리. 여기서는 아무것도 안 함.
-          break;
-        }
-        case '빛': {
-          // 빛: updateElementEffects()에서 매 프레임 처리. 여기서는 아무것도 안 함.
-          break;
-        }
-        case '암흑': {
-          // 암흑: updateElementEffects()에서 처리.
-          break;
-        }
-        default: {
-          break;
-        }
-      }
-    }
+    const e0 = enemies[picks[0]];
+    const d0 = Math.sqrt(dists[0]) || 1;
+    this.facingX = (e0.x - player.x) / d0;
+    this.facingY = (e0.y - player.y) / d0;
   }
 
   private spawnAutoEffect(effect: WeaponEffectState) {
@@ -5673,47 +5551,58 @@ export class GameEngine {
     }
   }
 
-  private handleElementOrbPickup() {
-    const { player, elementOrbs } = this.state;
-    const pickedElement = updateElementOrbs(elementOrbs, player);
-
-    if (pickedElement) {
-      this.addElementToSlot(pickedElement);
-    }
-  }
-
+  /** 내 원소칸(3칸)에 원소를 넣는다. 꽉 찼으면 가장 오래된 것이 밀려난다. */
   private addElementToSlot(element: ElementType) {
-    const { player } = this.state;
-
-    // Try active slot first
-    const trySlot = (index: number): boolean => {
-      const slot = player.weaponSlots[index];
-      if (slot.weapon !== null) return false; // already completed
-      for (let i = 0; i < 3; i++) {
-        if (slot.elements[i] === null) {
-          slot.elements[i] = element;
-          this._activeEffectsDirty = true;
-          // Check if all 3 sub-slots are now filled
-          if (slot.elements.every(e => e !== null)) {
-            const weapon = getWeaponForElements(slot.elements);
-            slot.weapon = weapon;
-            slot.weaponTimer = 0;
-          }
-          return true;
-        }
-      }
-      return false;
-    };
-
-    // Try active slot first, then others
-    if (trySlot(player.activeSlotIndex)) return;
-    for (let i = 0; i < 3; i++) {
-      if (i === player.activeSlotIndex) continue;
-      if (trySlot(i)) return;
+    const slot = this.state.player.weaponSlots[0];
+    const empty = slot.elements.indexOf(null);
+    if (empty >= 0) {
+      slot.elements[empty] = element;
+    } else {
+      slot.elements = [slot.elements[1], slot.elements[2], element];
     }
+    slot.weapon = null;
+    this._activeEffectsDirty = true;
+    this.slotPulse = 30;
   }
 
-  private devClearSlots() {
+  // ── 테스트용 조작 (화면 밖 테스트 패널이 호출) ──
+  /** 적을 잡았을 때 원소가 주머니에 들어오게 할지 (테스트 모드 기본: 끔 — 날아오는 모습만 나옴) */
+  devCollect = false;
+  /** 적이 계속 나오게 할지 */
+  devSpawning = true;
+  /** 체력이 안 깎이게 */
+  devInvincible = false;
+  isDevMode(): boolean { return this.devMode; }
+
+  /** 주머니에 원소 넣기 (꽉 차면 가장 오래된 것을 버림 — 자동 장착 안 함) */
+  devAddElement(el: PouchItem) {
+    if (this.pouch.length >= POUCH_MAX) {
+      this.pouch.shift();
+      if (this.selected !== null) this.selected = this.selected > 0 ? this.selected - 1 : null;
+    }
+    this.pouch.push(el);
+  }
+  devClearPouch() { this.pouch = []; this.selected = null; }
+  devClearInstalls() {
+    this.walls = [];
+    this.installs = [];
+    this._installById.clear();
+    this.flying = this.flying.filter((f) => !f.target && !f.spot && !f.wall);
+    this._activeEffectsDirty = true;
+  }
+  /** 전장 중간에 적 한 무리 소환 (원소 적 섞임) */
+  devSpawnPack() {
+    const cx = 200 + Math.random() * 680;
+    const cy = 500 + Math.random() * 400;
+    const types: EnemyType[] = ['grunt', 'grunt', 'grunt', 'grunt', 'runner', 'tank', 'fire', 'water', 'electric', 'light', 'dark', 'earth', 'wood'];
+    for (const t of types) spawnEnemy(this.state.enemies, t, cx, cy, 0, 0, this.state.wave);
+  }
+  devKillAllEnemies() {
+    for (const e of this.state.enemies) e.active = false;
+  }
+
+  devClearSlots() {
+    this.playerBuffs = { dmg: 0, spd: 0, multi: 0 };
     for (const slot of this.state.player.weaponSlots) {
       slot.elements = [null, null, null];
       slot.weapon = null;
@@ -5745,7 +5634,7 @@ export class GameEngine {
   }
 
   /** DEV: 큐 순서대로 다음 보스 강제 소환 (level/slot 조건 우회, 플레이어 바로 앞에 배치) */
-  private devSpawnNextBoss() {
+  devSpawnNextBoss() {
     const bossType = this._bossQueue[this._bossQueueIndex % this._bossQueue.length];
     const p = this.state.player;
     const ok = spawnEnemy(this.state.enemies, bossType, p.x, p.y, this.state.cameraX, this.state.cameraY, this.state.wave);
@@ -5771,7 +5660,7 @@ export class GameEngine {
   }
 
   /** DEV: 모든 활성 보스 즉사 */
-  private devKillAllBosses() {
+  devKillAllBosses() {
     for (let i = 0; i < this.state.enemies.length; i++) {
       const e = this.state.enemies[i];
       if (e.active && isBossType(e.type)) {
@@ -5781,7 +5670,7 @@ export class GameEngine {
   }
 
   /** DEV: 즉시 레벨업 (XP 조건 우회, pendingEvent 없을 때만) */
-  private devLevelUp() {
+  devLevelUp() {
     if (this.state.pendingLevelEvent) return;
     const p = this.state.player;
     p.xp = p.xpToNext;  // 다음 checkLevelUp 에서 무조건 통과
@@ -5792,20 +5681,28 @@ export class GameEngine {
    * spawnEnemy 는 화면 edge 에 배치 — 보스는 스크린 중앙~플레이어 상단쪽으로 리포지션.
    */
   private placeBossInView(bossType: EnemyType) {
-    // 가장 최근 spawn된 해당 type 찾기 (뒤에서 역순)
     const enemies = this.state.enemies;
     for (let i = enemies.length - 1; i >= 0; i--) {
       const e = enemies[i];
       if (!e.active) continue;
       if (e.type !== bossType) continue;
-      // 플레이어 기준 위쪽 240px (잘 보이면서 너무 가깝지 않게)
-      e.x = this.state.player.x;
-      e.y = this.state.player.y - 240;
-      // 월드 경계 내 클램프
-      e.x = Math.max(120, Math.min(WORLD_W - 120, e.x));
-      e.y = Math.max(120, Math.min(WORLD_H - 120, e.y));
+      // 전장 위쪽 1/3 지점에 등장 → 플레이어를 향해 천천히 내려온다
+      e.x = 220 + Math.random() * (WORLD_W - 440);
+      e.y = 520;
+      // 방어전 기준 체력 보정
+      e.hp = Math.round(e.hp * 0.45);
+      e.maxHp = e.hp;
       e.angle = Math.atan2(this.state.player.y - e.y, this.state.player.x - e.x);
       return;
+    }
+  }
+
+  private spawnQueuedBoss() {
+    const bossType = this._bossQueue[this._bossQueueIndex % this._bossQueue.length];
+    const p = this.state.player;
+    if (spawnEnemy(this.state.enemies, bossType, p.x, p.y, 0, 0, this.state.wave)) {
+      this.placeBossInView(bossType);
+      this._bossQueueIndex++;
     }
   }
 
@@ -5872,6 +5769,32 @@ export class GameEngine {
       }
     }
 
+    // 핵에 닿은 적: 핵에 피해를 주고 사라진다 (보스 제외)
+    const baseCands = this.spatialHash.query(BASE_X, BASE_Y, BASE_RADIUS * 2 + 60, BASE_RADIUS * 2 + 60, enemies.length);
+    let baseDamage = 0;
+    for (let ci = 0; ci < baseCands.length; ci++) {
+      const e = enemies[baseCands[ci]];
+      if (!e.active || isBossType(e.type)) continue;
+      const dx = e.x - BASE_X;
+      const dy = e.y - BASE_Y;
+      const reach = BASE_RADIUS + e.width * 0.5;
+      if (dx * dx + dy * dy > reach * reach) continue;
+      baseDamage += Math.max(2, Math.round(e.width / 8));
+      spawnExplosionParticles(particles, e.x, e.y, e.color, 8);
+      e.active = false;
+    }
+    if (baseDamage > 0) {
+      player.hp -= baseDamage;
+      this._baseHitFlash = 18;
+      this.state.shakeFrames = Math.max(this.state.shakeFrames, 6);
+      if (player.hp <= 0) {
+        player.hp = 0;
+        this.state.gameOver = true;
+        showGameOver(this.gameOverOverlay, this.state, () => this.restart());
+        return;
+      }
+    }
+
     const playerHits = checkPlayerEnemyCollisions(player, enemies, this.spatialHash);
     if (playerHits.length > 0) {
       player.hp -= 10;
@@ -5893,10 +5816,16 @@ export class GameEngine {
     spawnExplosionParticles(this.state.particles, e.x, e.y, e.color, wasBoss ? 40 : 10);
     playKill({ boss: wasBoss });
 
-    const xpValue = Math.round(e.xp * this.state.player.stats.xpGainMul);
-    spawnXPOrb(this.state.xpOrbs, e.x, e.y, xpValue);
-    if (Math.random() < ELEMENT_ORB_DROP_CHANCE) {
-      spawnRandomElementOrb(this.state.elementOrbs, e.x, e.y);
+    // 경험치는 멀리서 잡아도 바로 들어온다
+    this.state.player.xp += Math.round(e.xp * this.state.player.stats.xpGainMul);
+    // 원소 적: 원소가 튀어나와 근처 설치물로 빨려 들거나 / 새 설치물이 되거나 / 나에게 날아온다
+    const dropped = ENEMY_TO_ELEMENT[e.type];
+    if (dropped) this.routeElement(dropped, e.x, e.y);
+    else if (e.type === 'wood') this.routeElement('나무', e.x, e.y);
+    else if (!wasBoss) {
+      // 일반 적은 가끔 강화 아이템을 떨어뜨린다 (탱크가 잘 준다)
+      const chance = e.type === 'tank' ? 0.28 : e.type === 'runner' ? 0.06 : 0.035;
+      if (Math.random() < chance) this.routeElement(BUFF_TYPES[Math.floor(Math.random() * BUFF_TYPES.length)], e.x, e.y);
     }
 
     e.active = false;
@@ -5957,44 +5886,9 @@ export class GameEngine {
     spawnLevelUpParticles(this.state.particles, player.x, player.y);
     this.state.levelUpTextTimer = 60;
 
-    // 최대 레벨 도달 시 이벤트 생성하지 않음
-    if (player.level > 150) return;
-
-    // 이벤트 발생 레벨:
-    //   Lv 3/6/9 → 고정 슬롯에 원소 배치 (element_select)
-    //   Lv 10/20/.../150 (10 배수, 빈 칸 있을 때) → 원하는 슬롯에 배치 (element_place)
-    //   Lv 10 배수 + 9슬롯 완성 → 원소 보스 등장
-    //   그 외 → 자동 스탯
-    const isElementLevel = player.level === 3 || player.level === 6 || player.level === 9;
-    const allSlotsFilled = !this.hasEmptyElementSlot();
-    const isBossLevel = player.level >= 10 && player.level % 10 === 0 && allSlotsFilled;
-    const isPlaceLevel = player.level >= 10 && player.level % 10 === 0 && !allSlotsFilled;
-
-    if (isBossLevel) {
-      // ※ hasActiveBoss 스킵 제거 — 이전 보스가 살아있어도 큐는 진행 (아니면 상위 보스가 영영 안 나오는 버그)
-      const bossType = this._bossQueue[this._bossQueueIndex % this._bossQueue.length];
-      const ok = spawnEnemy(this.state.enemies, bossType, player.x, player.y, this.state.cameraX, this.state.cameraY, this.state.wave);
-      if (ok) {
-        this.placeBossInView(bossType);
-        this._bossQueueIndex++;
-        if (import.meta.env.DEV) {
-          console.info(`[boss] spawned ${bossType} (level ${player.level}, queueIdx→${this._bossQueueIndex})`);
-        }
-      } else if (import.meta.env.DEV) {
-        console.warn('[boss] spawn failed (pool full?)', bossType);
-      }
-    }
-
-    if (!isElementLevel && !isPlaceLevel) {
-      const [choice] = rollStatChoices(1);
-      if (choice) applyStatChoice(player, choice.id);
-      return;
-    }
-
-    const event = this.buildLevelEvent(player.level, isElementLevel);
-    this.state.pendingLevelEvent = event;
-    this.state.paused = true;
-    if (this.onLevelEvent) this.onLevelEvent(event);
+    // 원소는 적을 잡아서 얻으므로, 레벨업은 전부 자동 능력치 강화
+    const [choice] = rollStatChoices(1);
+    if (choice) applyStatChoice(player, choice.id);
   }
 
   /** Lv 3/6/9: 고정 슬롯 원소 선택. Lv 10배수: 원하는 슬롯 배치. */
@@ -6041,6 +5935,763 @@ export class GameEngine {
     this.state.paused = false;
   }
 
+  // ═══════════════════════════════════════════════════════════
+  //  세로 방어전: 설치물 / 원소 구슬 / 찍어 쏘기 / 확대·축소
+  // ═══════════════════════════════════════════════════════════
+
+  /** 지금 이 설치물로 날아가고 있는 구슬 수 */
+  private pendingFor(ins: InstallState): number {
+    let n = 0;
+    for (const f of this.flying) if (f.target === ins) n++;
+    return n;
+  }
+
+  /** 이 설치물이 이 원소를 받을 수 있나 (3칸 여유 + 같은 조합 설치물이 따로 없어야 함) */
+  private canFeed(ins: InstallState, el: ElementType, countPending: boolean): boolean {
+    if (ins.life <= 0) return false;
+    if (ins.elements.length + (countPending ? this.pendingFor(ins) : 0) >= 3) return false;
+    const nid = comboIdOf([...ins.elements, el]);
+    if (!nid) return false;
+    if (nid === this.playerComboId()) return false;
+    const other = this._installById.get(nid);
+    return !other || other === ins;
+  }
+
+  /** 적을 잡았을 때 나온 물건(원소·나무·강화)은 전부 나에게 날아와 주머니에 들어간다. */
+  private routeElement(el: PouchItem, x: number, y: number) {
+    this.launchOrb(el, x, y, null);
+  }
+
+  /** 지금 내 무기의 조합 ID (원소가 없으면 null) */
+  private playerComboId(): string | null {
+    const filled = this.state.player.weaponSlots[0].elements.filter((e): e is ElementType => e !== null);
+    return comboIdOf(filled);
+  }
+
+  private say(text: string) {
+    this.notice = text;
+    this.noticeTimer = 120;
+  }
+
+  /** 주머니에 추가. 꽉 찼으면 가장 오래된 것이 자동으로 나에게 쓰인다(쓸 수 없으면 버려짐). */
+  private addToPouch(item: PouchItem) {
+    if (this.pouch.length >= POUCH_MAX) {
+      const oldest = this.pouch.shift()!;
+      if (this.selected !== null) this.selected = this.selected > 0 ? this.selected - 1 : null;
+      if (isElementItem(oldest)) { if (this.canEquip(oldest)) this.addElementToSlot(oldest); }
+      else this.applyPlayerBuff(oldest);
+    }
+    this.pouch.push(item);
+    this.slotPulse = 30;
+  }
+
+  /** 내 무기에 붙는 강화 (세기·속도·탄수). 붙였으면 true */
+  private applyPlayerBuff(item: PouchItem): boolean {
+    const b = this.playerBuffs;
+    if (item === '세기' && b.dmg < BUFF_CAP) { b.dmg++; return true; }
+    if (item === '속도' && b.spd < BUFF_CAP) { b.spd++; return true; }
+    if (item === '탄수' && b.multi < BUFF_CAP) { b.multi++; return true; }
+    return false;
+  }
+
+  /** 이 원소를 무기칸에 넣었을 때의 조합이 전장 설치물과 겹치지 않는지 */
+  private canEquip(el: ElementType): boolean {
+    const cur = this.state.player.weaponSlots[0].elements;
+    const next = cur.includes(null)
+      ? [...cur.filter((e): e is ElementType => e !== null), el]
+      : [cur[1] as ElementType, cur[2] as ElementType, el];
+    const id = comboIdOf(next);
+    return !!id && !this._installById.has(id);
+  }
+
+  /** 새 설치물을 깔 수 있나 (개수 제한 + 같은 조합이 나/전장에 없어야 함) */
+  private canCreate(el: ElementType, countPending: boolean): boolean {
+    const id = `s1:${el}`;
+    if (this._installById.has(id) || id === this.playerComboId()) return false;
+    let n = this.installs.length;
+    if (countPending) {
+      for (const f of this.flying) {
+        if (!f.spot || !isElementItem(f.element)) continue;
+        if (f.element === el) return false;
+        n++;
+      }
+    }
+    return n < MAX_INSTALLS;
+  }
+
+  /** 주머니 칸을 누름: 고르기 / 다시 누르면 해제 */
+  selectPouch(i: number): void {
+    if (i < 0 || i >= this.pouch.length) return;
+    this.selected = this.selected === i ? null : i;
+  }
+
+  /** 고른 것을 나에게 쓴다: 원소 → 무기칸, 세기·속도·탄수 → 내 무기 강화 */
+  equipSelected(): void {
+    if (this.selected === null) return;
+    const item = this.pouch[this.selected];
+    if (!item) { this.selected = null; return; }
+    const p = this.state.player;
+    if (isElementItem(item)) {
+      if (!this.canEquip(item)) { this.say('같은 조합이 전장에 깔려 있어요'); return; }
+      this.addElementToSlot(item);
+    } else if (item === '나무') {
+      this.say('나무는 전장에 던져서 벽을 세워요'); return;
+    } else if (item === '크기' || item === '효과') {
+      this.say(`${item}는 설치물에 던져서 써요`); return;
+    } else if (!this.applyPlayerBuff(item)) {
+      this.say(`${item} 강화는 ${BUFF_CAP}번까지예요`); return;
+    }
+    this.pouch.splice(this.selected, 1);
+    this.selected = null;
+    spawnExplosionParticles(this.state.particles, p.x, p.y, ITEM_HEX[item], 14);
+    this.blasts.push({ x: p.x, y: p.y, life: 18, r: 80, color: ITEM_HEX[item] });
+  }
+
+  /** 점에서 벽(선분)까지의 거리 */
+  private wallDist(w: WallState, x: number, y: number): number {
+    const c = Math.cos(w.angle), s = Math.sin(w.angle);
+    const dx = x - w.x, dy = y - w.y;
+    const along = Math.max(-w.len / 2, Math.min(w.len / 2, dx * c + dy * s));
+    return Math.hypot(dx - along * c, dy - along * s);
+  }
+
+  /**
+   * 고른 것을 전장에 던진다.
+   *  - 원소: 설치물 근처면 거기에 넣고, 아니면 그 자리에 새로 깐다 (끌어서 던지면 방향 고정)
+   *  - 나무: 벽 근처면 수리+연장, 아니면 새 벽 (끌어서 던지면 그 방향으로 놓임)
+   *  - 세기·크기·효과: 설치물/벽을 강화
+   */
+  private throwSelected(wx: number, wy: number, angle?: number) {
+    if (this.selected === null) return;
+    const item = this.pouch[this.selected];
+    if (!item) { this.selected = null; return; }
+    const p = this.state.player;
+    const fail = (msg: string, x = wx, y = wy) => {
+      this.say(msg);
+      this.tapMarks.push({ x, y, life: 18, ok: false });
+    };
+
+    let nearIns: InstallState | null = null;
+    let nearD = THROW_SNAP * THROW_SNAP;
+    for (const ins of this.installs) {
+      const dx = ins.x - wx, dy = ins.y - wy;
+      const d = dx * dx + dy * dy;
+      if (d < nearD) { nearIns = ins; nearD = d; }
+    }
+    let nearWall: WallState | null = null;
+    let nearWD = 70;
+    for (const w of this.walls) {
+      const d = this.wallDist(w, wx, wy);
+      if (d < nearWD) { nearWall = w; nearWD = d; }
+    }
+
+    if (item === '나무') {
+      if (nearWall) {
+        this.launchOrb(item, p.x, p.y, null, undefined, { wall: nearWall });
+      } else {
+        let pending = 0;
+        for (const f of this.flying) if (f.element === '나무' && f.spot) pending++;
+        if (this.walls.length + pending >= MAX_WALLS) { fail(`벽은 ${MAX_WALLS}개까지예요 — 있는 벽에 던지면 길어져요`); return; }
+        const sx = Math.max(40, Math.min(WORLD_W - 40, wx));
+        const sy = Math.max(40, Math.min(WORLD_H - 40, wy));
+        this.launchOrb(item, p.x, p.y, null, { x: sx, y: sy }, { angle: angle ?? 0 });
+        this.tapMarks.push({ x: sx, y: sy, life: 30, ok: true });
+      }
+    } else if (!isElementItem(item)) {
+      // 강화 아이템
+      if (item === '속도' || item === '탄수') { fail(`${item}는 내 무기칸에 넣어서 써요`); return; }
+      if (nearIns) {
+        const b = nearIns.buffs;
+        if (b.dmg + b.size + b.eff >= INSTALL_BUFF_MAX) { fail(`이 설치물은 강화 ${INSTALL_BUFF_MAX}칸이 다 찼어요`, nearIns.x, nearIns.y); return; }
+        if (item === '크기' && !SIZE_IDS.has(nearIns.id)) { fail('이 설치물은 크기를 못 키워요 (장판 종류만 돼요)', nearIns.x, nearIns.y); return; }
+        this.launchOrb(item, p.x, p.y, nearIns);
+      } else if (nearWall) {
+        if (item === '효과') { fail('효과는 벽에는 못 써요'); return; }
+        this.launchOrb(item, p.x, p.y, null, undefined, { wall: nearWall });
+      } else {
+        fail('설치물이나 벽에 대고 던져 주세요'); return;
+      }
+    } else if (nearIns) {
+      if (!this.canFeed(nearIns, item, true)) {
+        fail(nearIns.elements.length >= 3 ? '이 설치물은 원소 3칸이 다 찼어요' : '같은 조합이 이미 있어요', nearIns.x, nearIns.y);
+        return;
+      }
+      this.launchOrb(item, p.x, p.y, nearIns);
+    } else {
+      if (!this.canCreate(item, true)) {
+        fail(this.installs.length >= MAX_INSTALLS ? `설치물은 ${MAX_INSTALLS}개까지예요` : '같은 설치물이 이미 있어요 — 거기에 던져서 키워 보세요');
+        return;
+      }
+      const sx = Math.max(60, Math.min(WORLD_W - 60, wx));
+      const sy = Math.max(60, Math.min(WORLD_H - 60, wy));
+      this.launchOrb(item, p.x, p.y, null, { x: sx, y: sy }, { angle });
+      this.tapMarks.push({ x: sx, y: sy, life: 30, ok: true });
+    }
+    this.pouch.splice(this.selected, 1);
+    this.selected = null;
+    playHitBeam();
+  }
+
+  /** 구슬이 도착했을 때 처리 */
+  private landOrb(f: FlyingElementState) {
+    const item = f.element;
+    const back = (x: number, y: number) => this.launchOrb(item, x, y, null); // 못 쓰면 주머니로 되돌아옴
+    const { particles } = this.state;
+
+    if (f.wall) {
+      const w = f.wall;
+      if (!this.walls.includes(w)) { back(w.x, w.y); return; }
+      if (item === '나무') { w.maxHp += 150; w.hp = Math.min(w.maxHp, w.hp + 300); w.len = Math.min(WALL_MAX_LEN, w.len + 70); }
+      else if (item === '세기') { w.maxHp += 300; w.hp = w.maxHp; }
+      else if (item === '크기') { w.len = Math.min(WALL_MAX_LEN, w.len + 110); }
+      w.flash = 20;
+      spawnExplosionParticles(particles, w.x, w.y, ITEM_HEX[item], 16);
+      playAtomicDecay();
+      return;
+    }
+    if (f.spot) {
+      if (item === '나무') {
+        if (this.walls.length >= MAX_WALLS) { back(f.spot.x, f.spot.y); return; }
+        this.walls.push({ x: f.spot.x, y: f.spot.y, angle: f.angle ?? 0, len: WALL_LEN, hp: WALL_HP, maxHp: WALL_HP, flash: 20 });
+        spawnExplosionParticles(particles, f.spot.x, f.spot.y, ITEM_HEX['나무'], 18);
+        playAtomicDecay();
+      } else if (isElementItem(item) && this.canCreate(item, false)) {
+        this.createInstall(item, f.spot.x, f.spot.y, f.angle);
+      } else {
+        back(f.spot.x, f.spot.y);
+      }
+      return;
+    }
+    if (f.target) {
+      const ins = f.target;
+      if (isElementItem(item)) {
+        if (this.canFeed(ins, item, false)) this.feedInstall(ins, item);
+        else back(ins.x, ins.y);
+        return;
+      }
+      const b = ins.buffs;
+      if (!this.installs.includes(ins) || b.dmg + b.size + b.eff >= INSTALL_BUFF_MAX) { back(ins.x, ins.y); return; }
+      if (item === '세기') b.dmg++;
+      else if (item === '효과') b.eff++;
+      else if (item === '크기') {
+        b.size++;
+        // 범위는 효과를 켤 때 정해지므로, 잠깐 껐다 켜서 새 크기로 다시 펼친다
+        ins.restart = 3;
+        this._activeEffectsDirty = true;
+      }
+      ins.pulse = 40;
+      ins.life = ins.maxLife;
+      spawnExplosionParticles(particles, ins.x, ins.y, ITEM_HEX[item], 18);
+      this.blasts.push({ x: ins.x, y: ins.y, life: 26, r: 150, color: ITEM_HEX[item] });
+      playIsotopeWarp();
+      return;
+    }
+    // 나에게 도착 → 주머니로 (테스트 모드에서 '잡으면 얻기'를 끄면 모습만 나오고 안 채워짐)
+    if (!this.devMode || this.devCollect) this.addToPouch(item);
+    const p = this.state.player;
+    spawnExplosionParticles(particles, p.x, p.y, ITEM_HEX[item], 10);
+    this.blasts.push({ x: p.x, y: p.y, life: 16, r: 60, color: ITEM_HEX[item] });
+    playAtomicDecay();
+  }
+
+  /** 설치물 크기 배율 (크기 강화 1개당 +30%). 내 무기는 항상 1. */
+  private sizeMul(id: string): number {
+    const ins = this._installById.get(id);
+    return ins ? 1 + ins.buffs.size * 0.3 : 1;
+  }
+
+  /** 방향을 정해서 던진 설치물이면 그 방향, 아니면 자동 조준 값 */
+  private aim(id: string, auto: number): number {
+    const a = this._installById.get(id)?.angle;
+    return a === undefined ? auto : a;
+  }
+
+  /** 벽: 적을 막고 옆으로 돌아가게 한다. 막힌 적이 벽을 갉아먹는다. */
+  private updateWalls() {
+    const { enemies, particles } = this.state;
+    for (let wi = this.walls.length - 1; wi >= 0; wi--) {
+      const w = this.walls[wi];
+      if (w.flash > 0) w.flash--;
+      const c = Math.cos(w.angle), s = Math.sin(w.angle);
+      const half = w.len / 2;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (!e.active) continue;
+        const dx = e.x - w.x, dy = e.y - w.y;
+        const r = e.width * 0.5 + WALL_THICK;
+        const along = dx * c + dy * s;
+        if (along < -half - r || along > half + r) continue;
+        const perp = -dx * s + dy * c;
+        if (perp > r || perp < -r) continue;
+        if (isBossType(e.type)) { w.hp -= 4; continue; } // 보스는 벽을 밀고 지나간다
+        // 벽 밖으로 밀어내고, 가까운 끝 쪽으로 미끄러지게 한다
+        const side = perp >= 0 ? 1 : -1;
+        const fix = side * r - perp;
+        e.x += -s * fix;
+        e.y += c * fix;
+        const dir = along >= 0 ? 1 : -1;
+        e.x += c * dir * e.speed;
+        e.y += s * dir * e.speed;
+        w.hp -= 0.035 * (e.width / 22);
+      }
+      if (w.hp <= 0) {
+        for (let k = -2; k <= 2; k++) {
+          spawnExplosionParticles(particles, w.x + c * half * k * 0.5, w.y + s * half * k * 0.5, ITEM_HEX['나무'], 8);
+        }
+        this.walls.splice(wi, 1);
+        this.say('벽이 부서졌어요');
+      }
+    }
+  }
+
+  /** 효과 계산 직전: 강화가 하나라도 있으면 적 체력을 적어 둔다 (세기 강화 계산용) */
+  private snapshotHp() {
+    let any = this.playerBuffs.dmg > 0;
+    if (!any) for (const ins of this.installs) if (ins.buffs.dmg > 0 || ins.buffs.eff > 0) { any = true; break; }
+    this._buffActive = any;
+    if (!any) return;
+    const { enemies } = this.state;
+    if (this._hpSnap.length < enemies.length) this._hpSnap = new Float32Array(enemies.length);
+    for (let i = 0; i < enemies.length; i++) this._hpSnap[i] = enemies[i].active ? enemies[i].hp : -1;
+  }
+
+  /** 효과 계산 직후: 세기 강화만큼 피해를 더 주고, 효과 강화가 있는 설치물은 더 끌고 더 늦춘다 */
+  private applyBuffs() {
+    if (!this._buffActive) return;
+    const { enemies, player } = this.state;
+    const pMul = 1 + this.playerBuffs.dmg * 0.25;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.active) continue;
+      // 가장 가까운 설치물(반경 안)
+      let ins: InstallState | null = null;
+      let bd = BUFF_REACH * BUFF_REACH;
+      for (const it of this.installs) {
+        const dx = it.x - e.x, dy = it.y - e.y;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; ins = it; }
+      }
+      if (ins && ins.buffs.eff > 0 && !isBossType(e.type)) {
+        const dist = Math.sqrt(bd) || 1;
+        const pull = 0.35 * ins.buffs.eff;
+        e.x += ((ins.x - e.x) / dist) * pull;
+        e.y += ((ins.y - e.y) / dist) * pull;
+        e.slow = Math.min(0.92, (e.slow ?? 0) + 0.12 * ins.buffs.eff);
+      }
+      const before = this._hpSnap[i];
+      if (before <= 0 || e.hp >= before) continue;
+      let mul = 1;
+      if (ins) mul = 1 + ins.buffs.dmg * 0.3;
+      else if (pMul > 1 && Math.hypot(e.x - player.x, e.y - player.y) < 700) mul = pMul;
+      if (mul <= 1) continue;
+      e.hp -= (before - e.hp) * (mul - 1);
+      if (e.hp <= 0) this.killEnemy(i);
+    }
+  }
+
+  private createInstall(el: ElementType, x: number, y: number, angle?: number) {
+    const ins: InstallState = {
+      x: Math.max(60, Math.min(WORLD_W - 60, x)),
+      y: Math.max(60, Math.min(WORLD_H - 60, y)),
+      elements: [el], id: `s1:${el}`,
+      life: INSTALL_LIFE, maxLife: INSTALL_LIFE, pulse: 30,
+      angle, buffs: { dmg: 0, size: 0, eff: 0 },
+    };
+    this.installs.push(ins);
+    this._installById.set(ins.id, ins);
+    this._activeEffectsDirty = true;
+    spawnExplosionParticles(this.state.particles, ins.x, ins.y, ITEM_HEX[el], 16);
+    playAtomicDecay();
+  }
+
+  private launchOrb(el: PouchItem, x: number, y: number, target: InstallState | null, spot?: { x: number; y: number }, opt?: { angle?: number; wall?: WallState }) {
+    const tx = spot ? spot.x : opt?.wall ? opt.wall.x : target ? target.x : this.state.player.x;
+    const ty = spot ? spot.y : opt?.wall ? opt.wall.y : target ? target.y : this.state.player.y;
+    const dist = Math.hypot(tx - x, ty - y);
+    this.flying.push({
+      element: el, sx: x, sy: y, target, spot, angle: opt?.angle, wall: opt?.wall, t: 0,
+      duration: Math.max(22, Math.min(70, dist / 16)),
+      bend: (Math.random() < 0.5 ? -1 : 1) * (0.18 + Math.random() * 0.2),
+    });
+  }
+
+  /** 구슬의 현재 위치 (휘어지는 곡선) */
+  private orbPos(f: FlyingElementState, t: number): { x: number; y: number } {
+    const tx = f.spot ? f.spot.x : f.wall ? f.wall.x : f.target ? f.target.x : this.state.player.x;
+    const ty = f.spot ? f.spot.y : f.wall ? f.wall.y : f.target ? f.target.y : this.state.player.y;
+    const k = Math.min(1, t / f.duration);
+    const e = k * k * (3 - 2 * k); // 부드럽게 출발 → 빨려들듯 도착
+    const mx = (f.sx + tx) / 2 - (ty - f.sy) * f.bend;
+    const my = (f.sy + ty) / 2 + (tx - f.sx) * f.bend;
+    const a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e;
+    _orbTmp.x = a * f.sx + b * mx + c * tx;
+    _orbTmp.y = a * f.sy + b * my + c * ty;
+    return _orbTmp;
+  }
+
+  private feedInstall(ins: InstallState, el: ElementType) {
+    this._installById.delete(ins.id);
+    ins.elements.push(el);
+    ins.id = comboIdOf(ins.elements) ?? ins.id;
+    this._installById.set(ins.id, ins);
+    ins.life = ins.maxLife;
+    ins.pulse = 40;
+    this._activeEffectsDirty = true;
+    const { particles } = this.state;
+    spawnExplosionParticles(particles, ins.x, ins.y, ITEM_HEX[el], 22);
+    spawnLevelUpParticles(particles, ins.x, ins.y);
+    this.blasts.push({ x: ins.x, y: ins.y, life: 26, r: 150, color: ITEM_HEX[el] });
+    playIsotopeWarp();
+  }
+
+  /** 찍은 곳으로 장거리 탄 발사. 근처에 적이 있으면 그 적(원소 적 우선)에게 맞춘다. */
+  private snipeAt(wx: number, wy: number) {
+    if (this.snipeCharges <= 0) {
+      this.tapMarks.push({ x: wx, y: wy, life: 18, ok: false });
+      return;
+    }
+    const { enemies, player } = this.state;
+    let tx = wx, ty = wy;
+    let bestScore = 80 * 80;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.active) continue;
+      const dx = e.x - wx, dy = e.y - wy;
+      let d = dx * dx + dy * dy;
+      if (ENEMY_TO_ELEMENT[e.type]) d *= 0.35; // 원소 적이면 좀 멀어도 그쪽으로
+      if (d < bestScore) { bestScore = d; tx = e.x; ty = e.y; }
+    }
+    const dx = tx - player.x, dy = ty - player.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const speed = 26;
+    this.shots.push({
+      x: player.x, y: player.y, tx, ty,
+      vx: (dx / dist) * speed, vy: (dy / dist) * speed,
+      life: Math.ceil(dist / speed),
+    });
+    this.snipeCharges--;
+    this.tapMarks.push({ x: tx, y: ty, life: 30, ok: true });
+    playHitBeam();
+  }
+
+  private explodeShot(x: number, y: number) {
+    const { enemies, particles, player } = this.state;
+    const R = SNIPE_RADIUS;
+    const dmg = 60 * player.stats.damageMul * (1 + this.playerBuffs.dmg * 0.25) * (1 + this.state.wave * 0.14);
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.active) continue;
+      const dx = e.x - x, dy = e.y - y;
+      const reach = R + e.width * 0.5;
+      if (dx * dx + dy * dy > reach * reach) continue;
+      e.hp -= dmg;
+      spawnHitParticles(particles, e.x, e.y, 0x0f172a);
+      if (e.hp <= 0) this.killEnemy(i);
+    }
+    spawnExplosionParticles(particles, x, y, 0x0f172a, 14);
+    spawnExplosionParticles(particles, x, y, 0x38bdf8, 10);
+    this.blasts.push({ x, y, life: 20, r: R, color: 0x0f172a });
+    playImpact();
+  }
+
+  /** 매 프레임: 설치물 수명, 구슬 비행, 탄, 충전 */
+  private updateDefense() {
+    // 설치물 수명
+    for (let i = this.installs.length - 1; i >= 0; i--) {
+      const ins = this.installs[i];
+      ins.life--;
+      if (ins.pulse > 0) ins.pulse--;
+      if (ins.restart && --ins.restart <= 0) { ins.restart = 0; this._activeEffectsDirty = true; }
+      if (ins.life <= 0) {
+        this.installs.splice(i, 1);
+        if (this._installById.get(ins.id) === ins) this._installById.delete(ins.id);
+        this._activeEffectsDirty = true;
+        spawnExplosionParticles(this.state.particles, ins.x, ins.y, 0x94a3b8, 12);
+      }
+    }
+
+    // 구슬 비행 → 도착 처리
+    for (let i = this.flying.length - 1; i >= 0; i--) {
+      const f = this.flying[i];
+      f.t++;
+      if (f.t < f.duration) continue;
+      this.flying.splice(i, 1);
+      this.landOrb(f);
+    }
+
+    // 장거리 탄
+    for (let i = this.shots.length - 1; i >= 0; i--) {
+      const sh = this.shots[i];
+      sh.x += sh.vx;
+      sh.y += sh.vy;
+      sh.life--;
+      if (sh.life <= 0) {
+        this.shots.splice(i, 1);
+        this.explodeShot(sh.tx, sh.ty);
+      }
+    }
+    // 탄 충전
+    if (this.snipeCharges < SNIPE_MAX) {
+      this.snipeTimer++;
+      if (this.snipeTimer >= SNIPE_RECHARGE / (1 + this.playerBuffs.spd * 0.25)) { this.snipeTimer = 0; this.snipeCharges++; }
+    } else {
+      this.snipeTimer = 0;
+    }
+
+    for (let i = this.blasts.length - 1; i >= 0; i--) if (--this.blasts[i].life <= 0) this.blasts.splice(i, 1);
+    for (let i = this.tapMarks.length - 1; i >= 0; i--) if (--this.tapMarks[i].life <= 0) this.tapMarks.splice(i, 1);
+    if (this.slotPulse > 0) this.slotPulse--;
+    if (this.noticeTimer > 0 && --this.noticeTimer === 0) this.notice = '';
+    if (this._baseHitFlash > 0) this._baseHitFlash--;
+  }
+
+  /** 핵, 설치물 표시, 구슬, 탄 그리기 */
+  private drawDefense() {
+    const g = this.fieldGfx;
+    const fx = this.fxGfx;
+    g.clear();
+    fx.clear();
+    const fc = this.state.frameCount;
+    const p = this.state.player;
+
+    // ── 핵 ──
+    const hpRatio = Math.max(0, p.hp / p.maxHp);
+    const breathe = 1 + Math.sin(fc * 0.05) * 0.04;
+    const hit = this._baseHitFlash > 0;
+    g.lineStyle(2, 0x94a3b8, 0.35);
+    g.drawCircle(BASE_X, BASE_Y, BASE_RADIUS + 34);
+    g.lineStyle(0);
+    g.beginFill(hit ? 0xef4444 : 0x38bdf8, 0.14);
+    g.drawCircle(BASE_X, BASE_Y, (BASE_RADIUS + 18) * breathe);
+    g.endFill();
+    g.beginFill(hit ? 0xfca5a5 : 0xffffff, 1);
+    g.lineStyle(4, hit ? 0xdc2626 : 0x0f172a, 1);
+    g.drawCircle(BASE_X, BASE_Y, BASE_RADIUS);
+    g.endFill();
+    g.lineStyle(0);
+    g.beginFill(hit ? 0xdc2626 : 0x0ea5e9, 1);
+    g.drawCircle(BASE_X, BASE_Y, 16 * breathe);
+    g.endFill();
+    // 체력 고리
+    const hpColor = hpRatio > 0.5 ? 0x22c55e : hpRatio > 0.25 ? 0xf59e0b : 0xef4444;
+    g.lineStyle(7, 0xe2e8f0, 1);
+    g.drawCircle(BASE_X, BASE_Y, BASE_RADIUS + 12);
+    if (hpRatio > 0) {
+      g.lineStyle(7, hpColor, 1);
+      g.moveTo(BASE_X, BASE_Y - (BASE_RADIUS + 12));
+      g.arc(BASE_X, BASE_Y, BASE_RADIUS + 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpRatio);
+    }
+    g.lineStyle(0);
+
+    // ── 설치물 표시 ──
+    for (let i = 0; i < this.installLabels.length; i++) {
+      const label = this.installLabels[i];
+      const ins = this.installs[i];
+      if (!ins) { label.visible = false; continue; }
+      const c0 = ITEM_HEX[ins.elements[0]];
+      // 남은 시간 고리
+      const lifeRatio = ins.life / ins.maxLife;
+      const blink = lifeRatio < 0.15 && (fc >> 3) % 2 === 0;
+      fx.lineStyle(5, 0xffffff, 0.9);
+      fx.drawCircle(ins.x, ins.y, 30);
+      if (!blink) {
+        fx.lineStyle(5, c0, 1);
+        fx.moveTo(ins.x, ins.y - 30);
+        fx.arc(ins.x, ins.y, 30, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * lifeRatio);
+      }
+      // 원소 3칸
+      for (let k = 0; k < 3; k++) {
+        const ex = ins.x - 26 + k * 26;
+        const ey = ins.y - 58;
+        const el = ins.elements[k];
+        fx.lineStyle(3, 0x0f172a, el ? 1 : 0.3);
+        fx.beginFill(el ? ITEM_HEX[el] : 0xffffff, el ? 1 : 0.6);
+        fx.drawCircle(ex, ey, 10);
+        fx.endFill();
+      }
+      fx.lineStyle(0);
+      if (ins.pulse > 0) {
+        const k = 1 - ins.pulse / 40;
+        fx.lineStyle(6 * (1 - k) + 1, c0, 1 - k);
+        fx.drawCircle(ins.x, ins.y, 30 + k * 190);
+        fx.lineStyle(0);
+      }
+      label.visible = true;
+      let name = COMBO_NAMES[ins.id] ?? '';
+      const bf = ins.buffs;
+      if (bf.dmg + bf.size + bf.eff > 0) {
+        name += ' +' + [bf.dmg ? `세기${bf.dmg}` : '', bf.size ? `크기${bf.size}` : '', bf.eff ? `효과${bf.eff}` : ''].filter(Boolean).join(' ');
+      }
+      const selItem = this.selected !== null ? this.pouch[this.selected] : undefined;
+      const selEl = selItem && isElementItem(selItem) ? selItem : undefined;
+      if (selItem && !selEl && selItem !== '나무' && selItem !== '속도' && selItem !== '탄수') {
+        const ok = bf.dmg + bf.size + bf.eff < INSTALL_BUFF_MAX && (selItem !== '크기' || SIZE_IDS.has(ins.id));
+        if (ok) {
+          fx.lineStyle(4, ITEM_HEX[selItem], 0.5 + Math.sin(fc * 0.2) * 0.3);
+          fx.drawCircle(ins.x, ins.y, THROW_SNAP);
+          fx.lineStyle(0);
+        } else {
+          name += '\n(못 넣음)';
+        }
+      }
+      if (selEl) {
+        if (this.canFeed(ins, selEl, true)) {
+          name += `\n→ ${COMBO_NAMES[comboIdOf([...ins.elements, selEl]) ?? ''] ?? ''}`;
+          // 넣을 수 있는 설치물은 고리로 강조
+          fx.lineStyle(4, ITEM_HEX[selEl], 0.5 + Math.sin(fc * 0.2) * 0.3);
+          fx.drawCircle(ins.x, ins.y, THROW_SNAP);
+          fx.lineStyle(0);
+        } else {
+          name += '\n(못 넣음)';
+        }
+      }
+      if (label.text !== name) label.text = name;
+      label.x = ins.x;
+      label.y = ins.y - 74;
+    }
+
+    // ── 방향을 정한 설치물: 화살표 ──
+    for (const ins of this.installs) {
+      if (ins.angle === undefined) continue;
+      const ca = Math.cos(ins.angle), sa = Math.sin(ins.angle);
+      const x0 = ins.x + ca * 40, y0 = ins.y + sa * 40;
+      const x1 = ins.x + ca * 78, y1 = ins.y + sa * 78;
+      fx.lineStyle(6, 0x0f172a, 0.9);
+      fx.moveTo(x0, y0); fx.lineTo(x1, y1);
+      fx.moveTo(x1, y1); fx.lineTo(x1 - ca * 16 - sa * 12, y1 - sa * 16 + ca * 12);
+      fx.moveTo(x1, y1); fx.lineTo(x1 - ca * 16 + sa * 12, y1 - sa * 16 - ca * 12);
+      fx.lineStyle(0);
+    }
+
+    // ── 나무 벽 ──
+    for (const w of this.walls) {
+      const cw = Math.cos(w.angle), sw = Math.sin(w.angle);
+      const hx = cw * w.len / 2, hy = sw * w.len / 2;
+      g.lineStyle(WALL_THICK * 2 + 6, 0x0f172a, 1);
+      g.moveTo(w.x - hx, w.y - hy); g.lineTo(w.x + hx, w.y + hy);
+      g.lineStyle(WALL_THICK * 2, w.flash > 0 ? 0x86efac : 0x15803d, 1);
+      g.moveTo(w.x - hx, w.y - hy); g.lineTo(w.x + hx, w.y + hy);
+      // 남은 체력만큼 밝은 속선
+      const hr = Math.max(0, w.hp / w.maxHp);
+      g.lineStyle(6, hr > 0.35 ? 0xbbf7d0 : 0xfca5a5, 1);
+      g.moveTo(w.x - hx, w.y - hy); g.lineTo(w.x - hx + cw * w.len * hr, w.y - hy + sw * w.len * hr);
+      g.lineStyle(0);
+      const selW = this.selected !== null ? this.pouch[this.selected] : undefined;
+      if (selW === '나무' || selW === '세기' || selW === '크기') {
+        fx.lineStyle(4, ITEM_HEX[selW], 0.5 + Math.sin(fc * 0.2) * 0.3);
+        fx.drawCircle(w.x, w.y, 46);
+        fx.lineStyle(0);
+      }
+    }
+
+    // ── 끌어서 방향 정하는 중: 미리보기 ──
+    if (this.aimDrag && this.selected !== null) {
+      const a = this.aimDrag;
+      const item = this.pouch[this.selected];
+      const ang = Math.atan2(a.ay, a.ax);
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      if (item === '나무') {
+        fx.lineStyle(WALL_THICK * 2, 0x15803d, 0.5);
+        fx.moveTo(a.x - ca * WALL_LEN / 2, a.y - sa * WALL_LEN / 2);
+        fx.lineTo(a.x + ca * WALL_LEN / 2, a.y + sa * WALL_LEN / 2);
+      } else if (item) {
+        fx.lineStyle(6, ITEM_HEX[item], 0.8);
+        fx.drawCircle(a.x, a.y, 30);
+        fx.moveTo(a.x + ca * 30, a.y + sa * 30); fx.lineTo(a.x + ca * 260, a.y + sa * 260);
+        fx.moveTo(a.x + ca * 260, a.y + sa * 260); fx.lineTo(a.x + ca * 236 - sa * 16, a.y + sa * 236 + ca * 16);
+        fx.moveTo(a.x + ca * 260, a.y + sa * 260); fx.lineTo(a.x + ca * 236 + sa * 16, a.y + sa * 236 - ca * 16);
+      }
+      fx.lineStyle(0);
+    }
+
+    // ── 날아가는 원소 구슬 (꼬리 포함) ──
+    for (const f of this.flying) {
+      const col = ITEM_HEX[f.element];
+      for (let k = 7; k >= 1; k--) {
+        const tt = f.t - k * 1.6;
+        if (tt < 0) continue;
+        const q = this.orbPos(f, tt);
+        fx.beginFill(col, 0.5 * (1 - k / 8));
+        fx.drawCircle(q.x, q.y, 11 * (1 - k / 9));
+        fx.endFill();
+      }
+      const q = this.orbPos(f, f.t);
+      const qx = q.x, qy = q.y;
+      fx.beginFill(col, 0.25);
+      fx.drawCircle(qx, qy, 22);
+      fx.endFill();
+      fx.lineStyle(3, 0x0f172a, 1);
+      fx.beginFill(col, 1);
+      fx.drawCircle(qx, qy, 11);
+      fx.endFill();
+      fx.lineStyle(0);
+      fx.beginFill(0xffffff, 0.9);
+      fx.drawCircle(qx - 3, qy - 3, 3.5);
+      fx.endFill();
+    }
+
+    // ── 장거리 탄 ──
+    for (const sh of this.shots) {
+      fx.lineStyle(7, 0x38bdf8, 0.45);
+      fx.moveTo(sh.x - sh.vx * 2.6, sh.y - sh.vy * 2.6);
+      fx.lineTo(sh.x, sh.y);
+      fx.lineStyle(3, 0x0f172a, 1);
+      fx.moveTo(sh.x - sh.vx * 1.4, sh.y - sh.vy * 1.4);
+      fx.lineTo(sh.x, sh.y);
+      fx.lineStyle(0);
+      fx.beginFill(0x0f172a, 1);
+      fx.drawCircle(sh.x, sh.y, 7);
+      fx.endFill();
+    }
+    for (const b of this.blasts) {
+      const k = 1 - b.life / 26;
+      fx.lineStyle(8 * (1 - k) + 1, b.color, Math.max(0, 0.9 - k));
+      fx.drawCircle(b.x, b.y, b.r * (0.25 + 0.75 * k));
+      fx.lineStyle(0);
+    }
+    for (const m of this.tapMarks) {
+      const a = m.life / 30;
+      const col = m.ok ? 0x0f172a : 0xef4444;
+      const r = 26 + (1 - a) * 10;
+      fx.lineStyle(3, col, a);
+      fx.drawCircle(m.x, m.y, r);
+      fx.moveTo(m.x - r - 8, m.y); fx.lineTo(m.x - r + 8, m.y);
+      fx.moveTo(m.x + r - 8, m.y); fx.lineTo(m.x + r + 8, m.y);
+      fx.moveTo(m.x, m.y - r - 8); fx.lineTo(m.x, m.y - r + 8);
+      fx.moveTo(m.x, m.y + r - 8); fx.lineTo(m.x, m.y + r + 8);
+      fx.lineStyle(0);
+    }
+  }
+
+  /** 확대/축소: 전장 전체를 그린 캔버스를 CSS로 키워서 내 주변만 보이게 한다. */
+  private applyView() {
+    this.zoomT += ((this.zoomOut ? 1 : 0) - this.zoomT) * 0.2;
+    if (Math.abs((this.zoomOut ? 1 : 0) - this.zoomT) < 0.002) this.zoomT = this.zoomOut ? 1 : 0;
+    const z = 2 - this.zoomT; // 2 = 확대, 1 = 전체
+    const vw = WORLD_W / z;
+    const vh = WORLD_H / z;
+    const p = this.state.player;
+    const tx = Math.max(0, Math.min(WORLD_W - vw, p.x - vw / 2));
+    const ty = Math.max(0, Math.min(WORLD_H - vh, p.y - vh * 0.55));
+    this._camX += (tx - this._camX) * 0.25;
+    this._camY += (ty - this._camY) * 0.25;
+    const cx = Math.max(0, Math.min(WORLD_W - vw, this._camX));
+    const cy = Math.max(0, Math.min(WORLD_H - vh, this._camY));
+    this.view.x = cx; this.view.y = cy; this.view.w = vw; this.view.h = vh;
+
+    const canvas = this.app.view as HTMLCanvasElement;
+    const W = this._wrapper?.clientWidth ?? 0;
+    const H = this._wrapper?.clientHeight ?? 0;
+    if (W > 0) {
+      canvas.style.transform =
+        `translate(${(-cx / WORLD_W) * W * z}px, ${(-cy / WORLD_H) * H * z}px) scale(${z})`;
+    }
+    // 인-캔버스 UI는 보이는 영역에 맞춰 붙인다
+    this.uiContainer.x = cx;
+    this.uiContainer.y = cy;
+    this.uiContainer.scale.set(vw / UI_W);
+  }
+
   private render() {
     drawPlayer(this.playerGfx, this.state);
 
@@ -6052,8 +6703,10 @@ export class GameEngine {
     drawParticles(this.particleRenderer, this.state);
     drawWeaponEffects(this.effectLayer, this.state, this.effectGfx);
     drawEnemyProjectiles(this.enemyProjectileGfx, this.enemyProjectileGlowGfx, this.state);
-    drawPlayerBars(this.playerBarsGfx, this.state);
+    // 체력/경험치는 화면 위 HUD와 핵 고리로 보여준다 (캐릭터 밑 막대는 안 그림)
     applyCamera(this.worldContainer, this.state, this.playerLayer);
+    this.drawDefense();
+    this.applyView();
     updateUI(this.ui, this.state);
   }
 
@@ -6074,6 +6727,22 @@ export class GameEngine {
     this.gameOverOverlay.container.visible = false;
 
     this.setupState();
+    this.installs = [];
+    this._installById.clear();
+    this.flying = [];
+    this.shots = [];
+    this.blasts = [];
+    this.tapMarks = [];
+    this.snipeCharges = SNIPE_MAX;
+    this.snipeTimer = 0;
+    this.pouch = [];
+    this.selected = null;
+    this.notice = '';
+    this.walls = [];
+    this.playerBuffs = { dmg: 0, spd: 0, multi: 0 };
+    this.aimDrag = null;
+    this._bossQueueIndex = 0;
+    this._activeEffectsDirty = true;
   }
 
   destroy() {
@@ -6082,10 +6751,11 @@ export class GameEngine {
     window.removeEventListener('keydown', this._keyDown);
     window.removeEventListener('keyup', this._keyUp);
     if (this._joystickCanvas) {
-      this._joystickCanvas.removeEventListener('touchstart', this._touchStart);
-      this._joystickCanvas.removeEventListener('touchmove', this._touchMove);
-      this._joystickCanvas.removeEventListener('touchend', this._touchEnd);
-      this._joystickCanvas.removeEventListener('touchcancel', this._touchEnd);
+      this._joystickCanvas.removeEventListener('pointerdown', this._ptrDown);
+      this._joystickCanvas.removeEventListener('wheel', this._wheel);
+      window.removeEventListener('pointermove', this._ptrMove);
+      window.removeEventListener('pointerup', this._ptrUp);
+      window.removeEventListener('pointercancel', this._ptrUp);
       this._joystickCanvas = null;
     }
     this.app.ticker.remove(this.gameLoop);
@@ -6093,12 +6763,39 @@ export class GameEngine {
   }
 }
 
+// ── 세로 방어전 상수 ──
+const MAX_INSTALLS = 5;
+const INSTALL_LIFE = 45 * 60;
+const SUCK_RADIUS = 280;
+const POUCH_MAX = 5;
+/** 던질 때 이 거리 안에 설치물이 있으면 거기에 넣는다 */
+const THROW_SNAP = 95;
+const SNIPE_MAX = 3;
+const SNIPE_RECHARGE = 50;
+const SNIPE_RADIUS = 85;
+const ITEM_HEX: Record<PouchItem, number> = {
+  '빛': 0xfacc15, '암흑': 0x7c3aed, '흙': 0xa16207, '불': 0xef4444, '물': 0x3b82f6, '전기': 0xa78bfa,
+  '나무': 0x15803d, '세기': 0xdc2626, '속도': 0x0891b2, '탄수': 0x475569, '크기': 0xea580c, '효과': 0xc026d3,
+};
+const BUFF_CAP = 5;
+const INSTALL_BUFF_MAX = 3;
+const BUFF_REACH = 340;
+const MAX_WALLS = 4;
+const WALL_LEN = 190;
+const WALL_MAX_LEN = 520;
+const WALL_HP = 450;
+const WALL_THICK = 11;
+/** 크기 강화를 받을 수 있는 설치물 (범위 값을 켤 때 넘기는 장판 종류) */
+const SIZE_IDS = new Set(['s1:물', 's1:흙', 's1:암흑', 'ult:암흑', 'c2:물,암흑', 'c2:물,전기', 'c2:물,흙', 'c2:전기,흙', 'c3:물,전기,흙', 'c3:암흑,전기,흙']);
+const _orbTmp = { x: 0, y: 0 };
+
 // ── 레벨업 시스템 유틸 (모듈 스코프) ──
 
 /** 초반은 매우 빠르게(첫 10레벨 빠른 피드백), 후반은 완만. */
 function computeXpToNext(level: number): number {
   // L=1: 18, L=3: 27, L=6: 43, L=9: 64, L=10: 72, L=20: 220, L=30: 460, L=60: 1750, L=100: 4810, L=150: 8260
-  return Math.floor(10 + level * 8 + level * level * 0.3);
+  // 방어전: 멀리서 잡아도 경험치가 바로 들어오므로 곡선을 가파르게
+  return Math.floor(30 + level * 26 + level * level * 1.6);
 }
 
 function pickRandomElements(count: number): ElementType[] {

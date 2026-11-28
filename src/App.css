@@ -42,12 +42,6 @@
   100% { transform: rotate(-90deg); }
 }
 
-/* 세로 모드일 때만 안내 표시 (가로 모드는 자동 스케일링) */
-@media (orientation: portrait) {
-  .size-warning { display: flex; }
-  .app-root { display: none; }
-}
-
 /* 사용자 동작 감소 선호 시 transition/animation 제거 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
