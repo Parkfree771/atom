@@ -1,7 +1,7 @@
 {
-  "name": "Atom — Element Survivors",
+  "name": "Atom — Element Defense",
   "short_name": "Atom",
-  "description": "원소를 조합해 무기를 만들고 끝없이 몰려오는 적을 처치하는 1인용 로그라이크 서바이버즈.",
+  "description": "원소를 모아 던지고 조합해, 몰려오는 적으로부터 코어를 지키는 세로형 디펜스 게임.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
