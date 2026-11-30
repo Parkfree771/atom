@@ -90,8 +90,8 @@ const DEBRIS_SPAWN_RATE = 1.2;     // per frame
 const DEBRIS_MAX = 80;
 
 // 외부 흡인 debris (사용자 요청 핵심)
-const INCOMING_SPAWN_RATE = 2.5;   // /f, 끊임없이 빨려들어오는 느낌
-const INCOMING_MAX = 110;
+const INCOMING_SPAWN_RATE = 1.5;   // /f, 끊임없이 빨려들어오는 느낌 (2.5 → 1.5, 렉)
+const INCOMING_MAX = 64;           // 110 → 64 (렉)
 const INCOMING_DIST_MIN = 180;     // 최소 시작 거리
 const INCOMING_DIST_MAX = 320;     // 최대 시작 거리
 const INCOMING_TRAIL_LEN = 6;
@@ -286,6 +286,9 @@ interface WispParticle {
 // ═══════════════════════════════════════════════════════════════
 
 export class WaterElectricDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
 
   /** NORMAL — 바닥 그림자, 접지 halo */
@@ -482,7 +485,7 @@ export class WaterElectricDarkEffect {
       const dx = this.anchorX - e.x;
       const dy = this.anchorY - e.y;
       const d2 = dx * dx + dy * dy;
-      if (d2 > PULL_RADIUS_SQ) {
+      if (d2 > (PULL_RADIUS_SQ * this.sizeMul * this.sizeMul)) {
         // 범위 벗어난 적은 DoT/쿨 제거
         this.dotTimers.delete(i);
         this.centerCooldowns.delete(i);
@@ -493,7 +496,7 @@ export class WaterElectricDarkEffect {
       const ny = dy / dist;
 
       // 흡인 — 가까울수록 강함 (proximity²)
-      const proximity = 1 - dist / PULL_RADIUS;
+      const proximity = 1 - dist / (PULL_RADIUS * this.sizeMul);
       const pullSp = PULL_STRENGTH + proximity * proximity * 2.8;
       // 탄젠셜 회전도 살짝 추가 (소용돌이 느낌)
       const tx = -ny;
@@ -519,7 +522,7 @@ export class WaterElectricDarkEffect {
       let cd = this.centerCooldowns.get(i);
       if (cd === undefined) cd = 0;
       cd = Math.max(0, cd - dt);
-      if (d2 <= PULL_CENTER_DAMAGE_RSQ && cd <= 0) {
+      if (d2 <= (PULL_CENTER_DAMAGE_RSQ * this.sizeMul * this.sizeMul) && cd <= 0) {
         this.hitsBuffer.push({ x: e.x, y: e.y, enemyIdx: i, damage: CENTER_DAMAGE });
         this.spawnGroundSparks(e.x, e.y, 7);
         cd = CENTER_COOLDOWN;
@@ -554,7 +557,7 @@ export class WaterElectricDarkEffect {
       if (!e.active) continue;
       const dx = this.anchorX - e.x;
       const dy = this.anchorY - e.y;
-      if (dx * dx + dy * dy <= PULL_RADIUS_SQ) candidates.push(i);
+      if (dx * dx + dy * dy <= (PULL_RADIUS_SQ * this.sizeMul * this.sizeMul)) candidates.push(i);
     }
     if (candidates.length === 0) return;
     const startIdx = candidates[Math.floor(Math.random() * candidates.length)];
@@ -627,7 +630,7 @@ export class WaterElectricDarkEffect {
       const used = new Set<number>();
       for (const n of w.nodes) used.add(n.enemyIdx);
       let bestIdx = -1;
-      let bestD2 = CHAIN_HOP_RANGE_SQ;
+      let bestD2 = (CHAIN_HOP_RANGE_SQ * this.sizeMul * this.sizeMul);
       for (let ei = 0; ei < enemies.length; ei++) {
         if (used.has(ei)) continue;
         const e = enemies[ei];
@@ -985,7 +988,7 @@ export class WaterElectricDarkEffect {
   private drawTornadoMotionStreaks() {
     const ax = this.anchorX;
     const ay = this.anchorY;
-    const tiers = 26;
+    const tiers = 16; // 26 → 16 (렉): 층 간격이 선 굵기보다 좁아 모양은 그대로
     // 회전 sway (전체 column 흔들림)
     const swayX = Math.sin(this.time * 0.025) * 5;
     const swayTopMul = (t: number) => swayX * (1 - t) + Math.sin(this.time * 0.018 + 0.7) * 6 * Math.pow(1 - t, 2);
@@ -1015,10 +1018,10 @@ export class WaterElectricDarkEffect {
       // 코어 어두운 stroke (slate-950)
       this.drawArcOnEllipse(this.tornadoBackGfx, cx, baseY, rx, ry, arcCenter, arcSpan * 0.65, 2.5, DARK_DEEP, 0.65);
 
-      // 액센트 streak — 5 tier에 한 번, 시안/앰버 hint
-      if (i % 5 === 2) {
-        const accentColor = (i % 10 === 2) ? WATER_SKY_500 : ELEC_AMBER_300;
-        const accentAlpha = (i % 10 === 2) ? 0.20 : 0.16;
+      // 액센트 streak — 3 tier에 한 번, 시안/앰버 hint
+      if (i % 3 === 1) {
+        const accentColor = (i % 6 === 1) ? WATER_SKY_500 : ELEC_AMBER_300;
+        const accentAlpha = (i % 6 === 1) ? 0.20 : 0.16;
         this.drawArcOnEllipse(this.tornadoGlowGfx, cx, baseY, rx * 1.02, ry * 1.02, arcCenter, arcSpan * 0.5, 3, accentColor, accentAlpha);
       }
     }
@@ -1094,7 +1097,7 @@ export class WaterElectricDarkEffect {
     const ax = this.anchorX;
     const ay = this.anchorY;
     const wispCount = 10;
-    const samples = 38;
+    const samples = 22; // 38 → 22 (렉)
     const spiralTurns = 2.4;
     const swayX = Math.sin(this.time * 0.025) * 5;
 
@@ -1218,7 +1221,7 @@ export class WaterElectricDarkEffect {
     centerAngle: number, spanAngle: number,
     width: number, color: number, alpha: number,
   ) {
-    const segs = 14;
+    const segs = 8; // 14 → 8: 매 프레임 다시 그리는 선 조각 수 줄임 (렉)
     const startA = centerAngle - spanAngle * 0.5;
     g.lineStyle(width, color, alpha);
     for (let i = 0; i <= segs; i++) {

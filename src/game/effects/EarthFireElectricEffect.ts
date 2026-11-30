@@ -99,6 +99,9 @@ interface ChainLink {
 }
 
 export class EarthFireElectricEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -151,7 +154,7 @@ export class EarthFireElectricEffect {
 
   /** 이번 프레임 착탄 좌표 (엔진 읽기용) */
   impactsThisFrame(): { x: number; y: number }[] { return this._impacts; }
-  impactRadius(): number { return IMPACT_RADIUS; }
+  impactRadius(): number { return (IMPACT_RADIUS * this.sizeMul); }
 
   update(dt: number, cameraX: number, cameraY: number) {
     if (!this.active) return;
@@ -211,7 +214,7 @@ export class EarthFireElectricEffect {
 
   private spawnMeteor() {
     const angle = Math.random() * Math.PI * 2;
-    const dist = SPAWN_RADIUS_MIN + Math.random() * (SPAWN_RADIUS_MAX - SPAWN_RADIUS_MIN);
+    const dist = (SPAWN_RADIUS_MIN * this.sizeMul) + Math.random() * ((SPAWN_RADIUS_MAX * this.sizeMul) - (SPAWN_RADIUS_MIN * this.sizeMul));
     this.meteors.push({
       targetX: this.posX + Math.cos(angle) * dist,
       targetY: this.posY + Math.sin(angle) * dist,
@@ -345,7 +348,7 @@ export class EarthFireElectricEffect {
         // ── IMPACT: 충격파 + 파티클 ──
         const sp = m.shockProgress;
         if (sp < 1) {
-          const shockR = IMPACT_RADIUS * (0.4 + sp * 0.6);
+          const shockR = (IMPACT_RADIUS * this.sizeMul) * (0.4 + sp * 0.6);
           const fade = (1 - sp) * (1 - sp);
           // 4겹 충격파 (불+전기 색, 두껍게)
           this.gfx.lineStyle(8, COL_SHOCK_OUTER, fade * 0.65);

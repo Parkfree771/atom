@@ -170,6 +170,9 @@ function rainbowLerp(phase: number): number {
 // ═══════════════════════════════════════════════════════════════
 
 export class WaterFireLightEffect {
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private container: PIXI.Container;
 
   // ── 레이어 분리 ──
@@ -458,7 +461,8 @@ export class WaterFireLightEffect {
     }
 
     // ── 빗방울 spawn ──
-    this.spawnAcc += (RAIN_PER_SEC / 60) * dt;
+    // 속도 강화: 빗방울 빈도 ×rateMul, 탄수 강화 1개당 +20%
+    this.spawnAcc += ((RAIN_PER_SEC * this.rateMul * (1 + 0.2 * this.extraShots)) / 60) * dt;
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       this.spawnRaindrop();

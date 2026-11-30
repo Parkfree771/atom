@@ -79,6 +79,9 @@ export class EarthLightEffect {
   private phase: FulguritePhase = FulguritePhase.FORMING;
   private phaseTimer = 0;
   private readonly CHARGE_DURATION = 90;
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private readonly BURST_DURATION = 50;
   private readonly LINGER_DURATION = 22;
 
@@ -91,6 +94,16 @@ export class EarthLightEffect {
     -Math.PI / 6,  Math.PI / 6,    // ±30°
     -Math.PI / 4,  Math.PI / 4,    // ±45°
   ];
+
+  /** 분산 빔 각도 — 기본 6발 + 탄수 강화 1개당 바깥쪽으로 한 쌍(±60°, ±75°, …) */
+  spreadOffsets(): number[] {
+    const out = [...EarthLightEffect.SPREAD_OFFSETS];
+    for (let k = 1; k <= this.extraShots; k++) {
+      const a = Math.PI / 4 + (k * Math.PI) / 12;
+      out.push(-a, a);
+    }
+    return out;
+  }
 
   /** 외부에서 갱신 */
   private pendingAngle = 0;
@@ -159,6 +172,7 @@ export class EarthLightEffect {
 
     switch (this.phase) {
       case FulguritePhase.FORMING:
+        this.phaseTimer += dt * (this.rateMul - 1); // 속도 강화: 충전만 빨라짐
         this.updateCharging(dt);
         if (this.phaseTimer >= this.CHARGE_DURATION) {
           this.phase = FulguritePhase.BURST;
@@ -400,7 +414,7 @@ export class EarthLightEffect {
     );
 
     // 분산 빔 6발
-    for (const offset of EarthLightEffect.SPREAD_OFFSETS) {
+    for (const offset of this.spreadOffsets()) {
       this.drawSingleBeam(
         this.beamMainAngle + offset,
         this.BEAM_RANGE_SPREAD * easedGrow,

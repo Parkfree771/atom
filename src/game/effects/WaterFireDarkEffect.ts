@@ -214,6 +214,9 @@ void main(void) {
 // ═══════════════════════════════════════════════════════════════
 
 export class WaterFireDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
 
   private cloudGlow: PIXI.Graphics;
@@ -405,7 +408,7 @@ export class WaterFireDarkEffect {
       const distP = Math.sqrt(dxp * dxp + dyp * dyp);
 
       // 거리 초과 — **재조준** (끊김 대신 가까운 적으로 옮김)
-      if (distP > TETHER_RELEASE_RANGE) {
+      if (distP > (TETHER_RELEASE_RANGE * this.sizeMul)) {
         const newIdx = this.findRetargetCandidate(enemies, t.enemyIdx);
         if (newIdx >= 0) {
           const newE = enemies[newIdx];
@@ -429,7 +432,7 @@ export class WaterFireDarkEffect {
         const nx = dxp / (distP || 1);
         const ny = dyp / (distP || 1);
         // 가까울수록 가속
-        const proximity = 1 - Math.min(1, distP / TETHER_RANGE);
+        const proximity = 1 - Math.min(1, distP / (TETHER_RANGE * this.sizeMul));
         const pullSpeed = TETHER_PULL_STRENGTH + proximity * proximity * 2.5;
         e.x += nx * pullSpeed * dt;
         e.y += ny * pullSpeed * dt;
@@ -477,7 +480,7 @@ export class WaterFireDarkEffect {
   }
 
   private trySpawnTether(enemies: Array<{ x: number; y: number; active: boolean }>) {
-    const rangeSq = TETHER_RANGE * TETHER_RANGE;
+    const rangeSq = (TETHER_RANGE * this.sizeMul) * (TETHER_RANGE * this.sizeMul);
     const alreadyTethered = new Set<number>();
     for (const t of this.tethers) alreadyTethered.add(t.enemyIdx);
 
@@ -685,7 +688,7 @@ export class WaterFireDarkEffect {
       if (other.enemyIdx !== excludeIdx) alreadyTethered.add(other.enemyIdx);
     }
     let bestIdx = -1;
-    let bestD2 = TETHER_RANGE * TETHER_RANGE;
+    let bestD2 = (TETHER_RANGE * this.sizeMul) * (TETHER_RANGE * this.sizeMul);
     for (let ei = 0; ei < enemies.length; ei++) {
       if (ei === excludeIdx) continue;
       if (alreadyTethered.has(ei)) continue;
@@ -891,17 +894,17 @@ export class WaterFireDarkEffect {
     const haloExpand = 1 + pulse * 0.15;
     // 어두운 외곽 (NORMAL, 배경 어둡게 깔아줌)
     this.cloudBody.beginFill(CLOUD_DEEP, 0.28);
-    this.cloudBody.drawEllipse(cx + 6, cy + 32, CLOUD_WIDTH * 0.52 * haloExpand, CLOUD_HEIGHT * 0.38 * haloExpand);
+    this.cloudBody.drawEllipse(cx + 6, cy + 32, (CLOUD_WIDTH * this.sizeMul) * 0.52 * haloExpand, (CLOUD_HEIGHT * this.sizeMul) * 0.38 * haloExpand);
     this.cloudBody.endFill();
 
     // crimson 박동 halo (ADD, 피크 시 강렬)
     if (pulse > 0.08) {
       const a = pulse * 0.38;
       this.cloudGlow.beginFill(VEIN_DEEP, a * 0.55);
-      this.cloudGlow.drawEllipse(cx, cy, CLOUD_WIDTH * 0.55 * haloExpand, CLOUD_HEIGHT * 0.82 * haloExpand);
+      this.cloudGlow.drawEllipse(cx, cy, (CLOUD_WIDTH * this.sizeMul) * 0.55 * haloExpand, (CLOUD_HEIGHT * this.sizeMul) * 0.82 * haloExpand);
       this.cloudGlow.endFill();
       this.cloudGlow.beginFill(VEIN_MID, a * 0.35);
-      this.cloudGlow.drawEllipse(cx, cy, CLOUD_WIDTH * 0.42 * haloExpand, CLOUD_HEIGHT * 0.62 * haloExpand);
+      this.cloudGlow.drawEllipse(cx, cy, (CLOUD_WIDTH * this.sizeMul) * 0.42 * haloExpand, (CLOUD_HEIGHT * this.sizeMul) * 0.62 * haloExpand);
       this.cloudGlow.endFill();
     }
 
@@ -1005,7 +1008,7 @@ export class WaterFireDarkEffect {
 
     // ── (D) 구름 하단 어두운 기류 — 사슬 뿌리부 어둠 ──
     this.cloudBody.beginFill(CLOUD_DEEP, 0.35);
-    this.cloudBody.drawEllipse(cx + 4, cy + 22, CLOUD_WIDTH * 0.38, CLOUD_HEIGHT * 0.20);
+    this.cloudBody.drawEllipse(cx + 4, cy + 22, (CLOUD_WIDTH * this.sizeMul) * 0.38, (CLOUD_HEIGHT * this.sizeMul) * 0.20);
     this.cloudBody.endFill();
   }
 
@@ -1015,7 +1018,7 @@ export class WaterFireDarkEffect {
 
   private drawTethers() {
     const cloudX = this.playerX;
-    const cloudY = this.playerY + CLOUD_Y_OFFSET + CLOUD_HEIGHT * 0.25;
+    const cloudY = this.playerY + CLOUD_Y_OFFSET + (CLOUD_HEIGHT * this.sizeMul) * 0.25;
 
     for (const t of this.tethers) {
       // 사슬 시작점: 구름 하단에서 적 방향으로 살짝 치우친 위치

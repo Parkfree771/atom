@@ -127,6 +127,9 @@ interface WaveRing {
 }
 
 export class WaterEarthFireEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -169,10 +172,10 @@ export class WaterEarthFireEffect {
 
   // 엔진 쿼리
   impactsThisFrame(): { x: number; y: number; type: number }[] { return this._impacts; }
-  impactRadius(): number { return IMPACT_RADIUS; }
+  impactRadius(): number { return (IMPACT_RADIUS * this.sizeMul); }
   /** 활성 장판 (타입별 — 엔진 DoT/스턴/흡인용) */
   activePuddles(): { x: number; y: number; radius: number; type: number }[] {
-    return this.puddles.map(p => ({ x: p.x, y: p.y, radius: PUDDLE_RADIUS, type: p.type }));
+    return this.puddles.map(p => ({ x: p.x, y: p.y, radius: (PUDDLE_RADIUS * this.sizeMul), type: p.type }));
   }
   waveKnockbackRadius(): number { return WAVE_MAX_R; }
 
@@ -245,7 +248,7 @@ export class WaterEarthFireEffect {
 
   private spawnMeteor() {
     const angle = Math.random() * Math.PI * 2;
-    const dist = SPAWN_RADIUS_MIN + Math.random() * (SPAWN_RADIUS_MAX - SPAWN_RADIUS_MIN);
+    const dist = (SPAWN_RADIUS_MIN * this.sizeMul) + Math.random() * ((SPAWN_RADIUS_MAX * this.sizeMul) - (SPAWN_RADIUS_MIN * this.sizeMul));
     const mType = this.spawnCycle;
     this.spawnCycle = (this.spawnCycle + 1) % 3;
     this.meteors.push({
@@ -301,7 +304,7 @@ export class WaterEarthFireEffect {
       const lt = p.life / p.maxLife;
       const alpha = lt < 0.1 ? lt / 0.1 : (lt > 0.75 ? (1 - lt) / 0.25 : 1);
       const pulse = 0.85 + Math.sin(this.time * 0.06 + p.x * 0.01) * 0.15;
-      const r = PUDDLE_RADIUS * pulse;
+      const r = (PUDDLE_RADIUS * this.sizeMul) * pulse;
 
       if (p.type === TYPE_FIRE) {
         // 마그마 장판 (DoT)
@@ -411,7 +414,7 @@ export class WaterEarthFireEffect {
         // 충격파 (불=주황, 물=파랑)
         const sp = m.shockProgress;
         if (sp < 1) {
-          const shockR = IMPACT_RADIUS * (0.4 + sp * 0.6);
+          const shockR = (IMPACT_RADIUS * this.sizeMul) * (0.4 + sp * 0.6);
           const fade = (1 - sp) * (1 - sp);
           const shockOuter = m.meteorType === TYPE_FIRE ? COL_MAGMA1
             : m.meteorType === TYPE_EARTH ? COL_STUN1 : COL_WAVE1;

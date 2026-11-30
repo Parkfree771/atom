@@ -110,6 +110,9 @@ interface FlashCell {
 }
 
 export class EarthLightDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -202,7 +205,7 @@ export class EarthLightDarkEffect {
     const colors = [COL_EARTH1, COL_EARTH2, COL_EARTH3, COL_EARTH4, COL_EARTH5];
     for (let i = 0; i < EARTH_COUNT; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const dist = SPREAD_RADIUS * (0.5 + Math.random() * 0.5);
+      const dist = (SPREAD_RADIUS * this.sizeMul) * (0.5 + Math.random() * 0.5);
       const speed = 2 + Math.random() * 3.5;
       this.earthParticles.push({
         x: 0, y: 0,
@@ -357,7 +360,7 @@ export class EarthLightDarkEffect {
         this.lightIntensity = Math.max(0, 1 - t);
 
         // 충격파 확장
-        this.shockwaveR = 15 + (FLASH_RADIUS + 40) * t;
+        this.shockwaveR = 15 + ((FLASH_RADIUS * this.sizeMul) + 40) * t;
         this.shockwaveAlpha = (1 - t) * (1 - t);
 
         if (this.phaseTimer >= P_FLASH) {
@@ -586,9 +589,9 @@ export class EarthLightDarkEffect {
   // ── 엔진 쿼리 ──
   isConverging(): boolean { return this.active && this._isConverging; }
   convergeLerp(): number { return this._convergeLerp; }
-  convergeRange(): number { return CONVERGE_RANGE; }
+  convergeRange(): number { return (CONVERGE_RANGE * this.sizeMul); }
   anchor(): { x: number; y: number } { return { x: this.anchorX, y: this.anchorY }; }
-  flashRadius(): number { return FLASH_RADIUS; }
+  flashRadius(): number { return (FLASH_RADIUS * this.sizeMul); }
 
   // ── 정리 ──
   stop() {

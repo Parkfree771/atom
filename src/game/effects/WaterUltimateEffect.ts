@@ -117,6 +117,9 @@ const MAX_RADIUS = 190; // 좁힘 (240 → 190)
 const WAVE_BAND_HALF = 35; // 데미지 판정 띠 두께 (시각 ring과 동기화)
 
 export class WaterUltimateEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -235,7 +238,7 @@ export class WaterUltimateEffect {
       case PHASE_EXPANDING: {
         // 파도 반경 0 → MAX (linear), uStrength 0.5 → 1.0
         const t = this.phaseTimer / P_EXPANDING;
-        this.waveRadius = MAX_RADIUS * t;
+        this.waveRadius = (MAX_RADIUS * this.sizeMul) * t;
         this.uStrength = 0.5 + t * 0.5;
 
         // 매 프레임 물보라 spawn (확장 중) — 풍부하게
@@ -249,7 +252,7 @@ export class WaterUltimateEffect {
           // 끝 도달 즉시 폭발 (CRITICAL 제거 — 잔상 X)
           this.phase = PHASE_BURST;
           this.phaseTimer = 0;
-          this.waveRadius = MAX_RADIUS;
+          this.waveRadius = (MAX_RADIUS * this.sizeMul);
           this.burstFiredThisFrame = true;
           this.spawnBurst();
         }
@@ -258,7 +261,7 @@ export class WaterUltimateEffect {
       case PHASE_BURST: {
         // 폭발 — 파도 띠는 첫 5f 안에 빠르게 페이드 (잔상 즉시 사라짐)
         // GLSL uStrength도 빠르게 페이드
-        this.waveRadius = MAX_RADIUS;
+        this.waveRadius = (MAX_RADIUS * this.sizeMul);
         this.uStrength = Math.max(0, 1.0 - this.phaseTimer / 6);
         if (this.phaseTimer >= P_BURST) {
           this.phase = PHASE_LINGER;
@@ -297,7 +300,7 @@ export class WaterUltimateEffect {
     const t = this.time;
     // drawWaveBand의 outerR과 동일한 사인파 함수
     const wavyR = (a: number) =>
-      MAX_RADIUS
+      (MAX_RADIUS * this.sizeMul)
       + Math.sin(a * 5 + t * 0.10) * 11
       + Math.sin(a * 9 + t * 0.07) * 5
       + Math.sin(a * 14 + t * 0.13) * 2.5;
@@ -592,8 +595,8 @@ export class WaterUltimateEffect {
   get centerX() { return this.posX; }
   get centerY() { return this.posY; }
   get currentRadius() { return this.waveRadius; }
-  get burstRadius() { return MAX_RADIUS; }
-  get bandHalfThickness() { return WAVE_BAND_HALF; }
+  get burstRadius() { return (MAX_RADIUS * this.sizeMul); }
+  get bandHalfThickness() { return (WAVE_BAND_HALF * this.sizeMul); }
   isExpanding(): boolean { return this.phase === PHASE_EXPANDING; }
 
   stop() {

@@ -86,6 +86,9 @@ const GRAVITY = 0.18;         // 발사체 중력
 const TRAIL_MAX = 6;          // 트레일 길이
 
 export class FireUltimateEffect {
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -172,7 +175,7 @@ export class FireUltimateEffect {
 
     // ── 분출 주기 ──
     this.burstTimer += dt;
-    if (this.burstTimer >= BURST_INTERVAL) {
+    if (this.burstTimer >= BURST_INTERVAL / this.rateMul) {
       this.burstTimer = 0;
       this.spawnBurst();
     }
@@ -267,9 +270,10 @@ export class FireUltimateEffect {
   private spawnBurst() {
     const sunX = this.posX;
     const sunY = this.posY + SUN_OFFSET_Y;
-    for (let i = 0; i < BURSTERS_PER_BURST; i++) {
+    const count = BURSTERS_PER_BURST + this.extraShots * 2; // 탄수 강화 1개당 +2발
+    for (let i = 0; i < count; i++) {
       // 360도 균등 + 살짝 jitter
-      const angle = (i / BURSTERS_PER_BURST) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
       // 위쪽 가중치 (화산 분출 — 솟구침)
       const speed = 3 + Math.random() * 3;
       const vx = Math.cos(angle) * speed;

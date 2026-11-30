@@ -119,6 +119,9 @@ const STATE_BURSTING = 0;
 const STATE_RESTING = 1;
 
 export class EarthUltimateEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   /** NORMAL — trails, 폴리곤 body, 균열, 충격파 wavy ring, 폭발 셀 */
   private gfx: PIXI.Graphics;
@@ -406,7 +409,7 @@ export class EarthUltimateEffect {
   private spawnMeteor() {
     // 캐릭터 주변 random target
     const angle = Math.random() * Math.PI * 2;
-    const dist = SPAWN_MIN_DIST + Math.random() * (SPAWN_MAX_DIST - SPAWN_MIN_DIST);
+    const dist = (SPAWN_MIN_DIST * this.sizeMul) + Math.random() * ((SPAWN_MAX_DIST * this.sizeMul) - (SPAWN_MIN_DIST * this.sizeMul));
     const targetWX = this.posX + Math.cos(angle) * dist;
     const targetWY = this.posY + Math.sin(angle) * dist;
 
@@ -607,7 +610,7 @@ export class EarthUltimateEffect {
 
     const cx = m.impactWX;
     const cy = m.impactWY;
-    const baseR = SHOCKWAVE_MAX_R * t;
+    const baseR = (SHOCKWAVE_MAX_R * this.sizeMul) * t;
 
     // Wavy ring 헬퍼 (다중 sin 주파수 중첩)
     const drawWavyRing = (r: number, color: number, alpha: number, lineW: number, freqMult: number) => {

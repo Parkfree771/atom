@@ -51,6 +51,20 @@ import { EarthElectricDarkEffect } from './EarthElectricDarkEffect';
 /**
  * 이펙트 매니저 — 모든 속성 이펙트의 중앙 관리
  */
+/** 범위를 이펙트 안에서 정하는 장판 조합 (EffectManager.setSizeMul 대상) */
+export type SizeBuffFx =
+  | 'waterUltimateEffect' | 'earthUltimateEffect' | 'waterFireEffect' | 'fireDarkEffect' | 'earthFireEffect'
+  | 'lightDarkEffect' | 'electricDarkEffect' | 'earthDarkEffect' | 'waterLightDarkEffect' | 'fireLightDarkEffect'
+  | 'earthFireDarkEffect' | 'earthLightDarkEffect' | 'waterFireElectricEffect' | 'waterEarthFireEffect'
+  | 'earthFireElectricEffect' | 'earthFireLightEffect' | 'waterEarthDarkEffect' | 'waterFireDarkEffect'
+  | 'waterElectricDarkEffect';
+
+/** 이펙트 안쪽 타이머로 쏘는 발사 조합 (EffectManager.setFireBuff 대상) */
+export type FireBuffFx =
+  | 'lightEffect' | 'waterLightEffect' | 'fireLightEffect' | 'earthLightEffect' | 'lightElectricEffect'
+  | 'waterLightElectricEffect' | 'fireLightElectricEffect' | 'lightElectricDarkEffect' | 'earthLightElectricEffect'
+  | 'fireUltimateEffect' | 'waterFireLightEffect' | 'waterEarthLightEffect';
+
 export class EffectManager {
   private effectLayer: PIXI.Container;
   /**
@@ -1789,7 +1803,19 @@ export class EffectManager {
 
   /** 분산 빔 각도 오프셋 배열 */
   earthLightSpreadOffsets(): readonly number[] {
-    return EarthLightEffect.SPREAD_OFFSETS;
+    return this.earthLightEffect ? this.earthLightEffect.spreadOffsets() : EarthLightEffect.SPREAD_OFFSETS;
+  }
+
+  /** 무기 크기 강화를 장판 조합에 넘긴다 (아직 안 만들어졌으면 무시) */
+  setSizeMul(key: SizeBuffFx, mul: number) {
+    const fx = this[key] as unknown as { sizeMul: number } | null;
+    if (fx) fx.sizeMul = mul;
+  }
+
+  /** 무기 강화(속도·탄수)를 이펙트 안쪽 타이머로 쏘는 발사 조합에 넘긴다 (아직 안 만들어졌으면 무시) */
+  setFireBuff(key: FireBuffFx, rateMul: number, extraShots: number) {
+    const fx = this[key] as unknown as { rateMul: number; extraShots: number } | null;
+    if (fx) { fx.rateMul = rateMul; fx.extraShots = extraShots; }
   }
 
   stopEarthLight() {

@@ -44,8 +44,8 @@ export default function SurvivorsGame() {
     const update = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      // 테스트 모드면 화면 옆에 테스트 버튼 자리를 남긴다
-      const w = Math.floor(Math.min(vw - (devMode ? TEST_PANEL_W + 12 : 0), vh * ASPECT));
+      // 테스트 모드면 화면 왼쪽·오른쪽에 테스트 패널 자리를 남긴다
+      const w = Math.floor(Math.min(vw - (devMode ? TEST_LEFT_W + TEST_PANEL_W + 24 : 0), vh * ASPECT));
       setSize({ w, h: Math.floor(w / ASPECT) });
     };
     update();
@@ -162,6 +162,7 @@ export default function SurvivorsGame() {
       fontFamily: 'Inter, "Segoe UI", system-ui, sans-serif',
       overflow: 'hidden',
     }}>
+      {devMode && eng && <WeaponTester eng={eng} />}
       <div
         ref={containerRef}
         style={{
@@ -216,9 +217,10 @@ export default function SurvivorsGame() {
 }
 
 // ═══════════════════════════════════════════════════════════
-//  테스트 패널 (?test=1) — 게임 화면 밖 오른쪽에 붙는다
+//  테스트 패널 (?test=1) — 데스크톱 전용. 왼쪽: 무기·조합 / 오른쪽: 적·성능·설정
 // ═══════════════════════════════════════════════════════════
-const TEST_PANEL_W = 196;
+const TEST_PANEL_W = 236;
+const TEST_LEFT_W = 330;
 const TEST_ELEMENTS: ElementType[] = ['물', '불', '전기', '빛', '흙', '암흑'];
 const TEST_ITEMS: PouchItem[] = ['나무', '세기', '속도', '탄수', '크기', '효과'];
 
@@ -239,6 +241,16 @@ function TestPanel({ eng }: { eng: GameEngine }) {
       background: '#0B1220', borderLeft: '1px solid #334155', color: '#F1F5F9',
     }}>
       <div style={{ fontSize: 14, fontWeight: 900 }}>테스트</div>
+
+      <div style={title}>배경</div>
+      <div style={grid2}>
+        {[false, true].map((dark) => (
+          <button key={String(dark)} type="button" aria-pressed={eng.isDarkGround() === dark}
+            style={toggle(eng.isDarkGround() === dark)} onClick={() => eng.devSetDarkGround(dark)}>
+            {dark ? '어둡게' : '밝게 (게임)'}
+          </button>
+        ))}
+      </div>
 
       <div style={title}>주머니에 원소 넣기</div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
@@ -263,7 +275,7 @@ function TestPanel({ eng }: { eng: GameEngine }) {
       <div style={title}>비우기</div>
       <div style={grid2}>
         <button type="button" style={btn()} onClick={() => eng.devClearPouch()}>주머니</button>
-        <button type="button" style={btn()} onClick={() => eng.devClearSlots()}>내 무기·강화</button>
+        <button type="button" style={btn()} onClick={() => eng.devClearSlots()}>무기 3개·강화</button>
       </div>
       <button type="button" style={btn()} onClick={() => eng.devClearInstalls()}>설치물·벽 전부 지우기</button>
 
@@ -274,6 +286,15 @@ function TestPanel({ eng }: { eng: GameEngine }) {
         <button type="button" style={btn()} onClick={() => eng.devSpawnNextBoss()}>보스 소환</button>
         <button type="button" style={btn()} onClick={() => eng.devKillAllBosses()}>보스 잡기</button>
       </div>
+
+      <div style={title}>성능 테스트</div>
+      <PerfReadout eng={eng} />
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+        {[500, 1000, 2000].map((n) => (
+          <button key={n} type="button" style={btn()} onClick={() => eng.devStress(n)}>+{n}</button>
+        ))}
+      </div>
+      <button type="button" style={btn()} onClick={() => eng.devStressWalls()}>코어 앞 병목 벽</button>
 
       <div style={title}>켜고 끄기</div>
       <button type="button" aria-pressed={eng.devSpawning} style={toggle(eng.devSpawning)}
@@ -301,6 +322,205 @@ function TestPanel({ eng }: { eng: GameEngine }) {
   );
 }
 
+/** 효과 ID → 그 효과를 내는 원소 묶음 (궁극은 같은 원소 3개) */
+function comboElements(id: string): ElementType[] {
+  const [kind, rest] = id.split(':');
+  const els = rest.split(',') as ElementType[];
+  return kind === 'ult' ? [els[0], els[0], els[0]] : els;
+}
+const COMBO_GROUPS: { label: string; ids: string[] }[] = [
+  { label: '단일', prefix: 's1:' },
+  { label: '2원소', prefix: 'c2:' },
+  { label: '3원소', prefix: 'c3:' },
+  { label: '궁극 (같은 원소 3개)', prefix: 'ult:' },
+].map(({ label, prefix }) => ({ label, ids: Object.keys(COMBO_NAMES).filter((id) => id.startsWith(prefix)) }));
+
+type ComboKind = '장판' | '발사' | '방향';
+/** 조합별 공격 방식 — 장판: 자리 주변 범위 / 발사: 적에게 날아감 / 방향: 한쪽으로 쏘는 콘·빔 */
+const COMBO_KIND: Record<string, ComboKind> = {
+  // 장판
+  's1:물': '장판', 's1:흙': '장판', 's1:암흑': '장판', 'ult:물': '장판',
+  'ult:암흑': '장판', 'ult:흙': '장판', 'c2:물,불': '장판', 'c2:물,암흑': '장판',
+  'c2:물,전기': '장판', 'c2:물,흙': '장판', 'c2:불,암흑': '장판', 'c2:불,흙': '장판',
+  'c2:빛,암흑': '장판', 'c2:암흑,전기': '장판', 'c2:암흑,흙': '장판', 'c2:전기,흙': '장판',
+  'c3:물,불,암흑': '장판', 'c3:물,불,전기': '장판', 'c3:물,불,흙': '장판', 'c3:물,빛,암흑': '장판',
+  'c3:물,암흑,전기': '장판', 'c3:물,암흑,흙': '장판', 'c3:물,전기,흙': '장판', 'c3:불,빛,암흑': '장판',
+  'c3:불,빛,흙': '장판', 'c3:불,암흑,흙': '장판', 'c3:불,전기,흙': '장판', 'c3:빛,암흑,흙': '장판',
+  'c3:암흑,전기,흙': '장판',
+  // 발사
+  's1:전기': '발사', 'ult:불': '발사', 'ult:빛': '발사', 'ult:전기': '발사',
+  'c2:불,전기': '발사', 'c2:빛,전기': '발사', 'c3:물,불,빛': '발사', 'c3:물,빛,전기': '발사',
+  'c3:물,빛,흙': '발사', 'c3:불,빛,전기': '발사', 'c3:불,암흑,전기': '발사', 'c3:빛,암흑,전기': '발사',
+  'c3:빛,전기,흙': '발사',
+  // 방향
+  's1:불': '방향', 's1:빛': '방향', 'c2:물,빛': '방향', 'c2:불,빛': '방향',
+  'c2:빛,흙': '방향',
+};
+const KIND_STYLE: Record<ComboKind, { bg: string; fg: string }> = {
+  '장판': { bg: '#065F46', fg: '#A7F3D0' },
+  '발사': { bg: '#7C2D12', fg: '#FED7AA' },
+  '방향': { bg: '#1E3A8A', fg: '#BFDBFE' },
+};
+type TestTarget = 0 | 1 | 2 | 'install';
+
+/** 왼쪽 테스트 패널: 무기 3개 × 3칸 직접 편집 + 조합 47개를 무기/설치물로 바로 켜고 끄기 */
+function WeaponTester({ eng }: { eng: GameEngine }) {
+  const [target, setTarget] = useState<TestTarget>(0);
+  const [kindFilter, setKindFilter] = useState<ComboKind | null>(null);
+  const weapons = eng.state.player.weaponSlots;
+  const sub: React.CSSProperties = { fontSize: 11, fontWeight: 800, color: '#94A3B8', letterSpacing: 1, marginTop: 8 };
+  const chip = (on: boolean): React.CSSProperties => ({
+    padding: '7px 6px', fontSize: 12, fontWeight: 800, borderRadius: 7, cursor: 'pointer', textAlign: 'left',
+    border: `1px solid ${on ? '#22C55E' : '#334155'}`, background: on ? '#14532D' : '#1E293B',
+    color: '#F1F5F9', display: 'flex', alignItems: 'center', gap: 5, minWidth: 0,
+  });
+  const dots = (els: ElementType[]) => (
+    <span style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+      {els.map((el, i) => (
+        <span key={i} style={{ width: 9, height: 9, borderRadius: 5, background: ELEMENT_CSS[el], border: '1px solid #0F172A' }} />
+      ))}
+    </span>
+  );
+  const kindTag = (k: ComboKind | undefined) => k && (
+    <span style={{
+      marginLeft: 'auto', flexShrink: 0, fontSize: 10, fontWeight: 900, padding: '1px 5px', borderRadius: 5,
+      background: KIND_STYLE[k].bg, color: KIND_STYLE[k].fg,
+    }}>{k}</span>
+  );
+  const isOn = (id: string) => (target === 'install' ? eng.devHasInstall(id) : eng.devWeaponComboId(target) === id);
+  const pick = (id: string) => {
+    const els = comboElements(id);
+    if (target === 'install') { eng.devToggleInstall(els); return; }
+    eng.devSetWeapon(target, isOn(id) ? [] : els);
+  };
+  return (
+    <aside style={{
+      width: TEST_LEFT_W, marginRight: 12, alignSelf: 'stretch', overflowY: 'auto', boxSizing: 'border-box',
+      padding: 10, display: 'flex', flexDirection: 'column', gap: 4,
+      background: '#0B1220', borderRight: '1px solid #334155', color: '#F1F5F9',
+    }}>
+      <div style={{ fontSize: 14, fontWeight: 900 }}>무기 · 조합</div>
+
+      <div style={sub}>내 무기 3개 (원소 9칸)</div>
+      {weapons.map((w, wi) => {
+        const id = eng.devWeaponComboId(wi);
+        return (
+          <div key={wi} style={{ display: 'grid', gridTemplateColumns: '22px 1fr 1fr 1fr auto', gap: 4, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, fontWeight: 900, color: '#94A3B8' }}>{wi + 1}</span>
+            {w.elements.map((el, i) => (
+              <select key={i} value={el ?? ''} aria-label={`무기 ${wi + 1} ${i + 1}칸`}
+                onChange={(ev) => {
+                  const next = [...w.elements];
+                  next[i] = (ev.target.value || null) as ElementType | null;
+                  eng.devSetWeapon(wi, next);
+                }}
+                style={{
+                  fontSize: 12, fontWeight: 800, padding: '5px 2px', borderRadius: 7, border: '1px solid #475569',
+                  background: el ? ELEMENT_CSS[el] : '#1E293B', color: '#F1F5F9', minWidth: 0,
+                }}>
+                <option value="">—</option>
+                {TEST_ELEMENTS.map((e) => <option key={e} value={e}>{e}</option>)}
+              </select>
+            ))}
+            <button type="button" onClick={() => eng.devSetWeapon(wi, [])} style={{ ...chip(false), padding: '5px 7px' }}>비우기</button>
+            {id && (
+              <div style={{ gridColumn: '2 / -1', fontSize: 11, color: '#CBD5E1', display: 'flex', gap: 6, alignItems: 'center' }}>
+                {COMBO_NAMES[id]} {kindTag(COMBO_KIND[id])}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <div style={sub}>무기 강화 (무기 3개 공통)</div>
+      {([
+        ['dmg', '세기', '데미지'],
+        ['spd', '속도', '발사 조합 연사'],
+        ['multi', '탄수', '발사 조합 발수'],
+        ['size', '크기', '장판 조합 범위'],
+      ] as const).map(([key, label, desc]) => {
+        const n = eng.playerBuffs[key];
+        return (
+          <div key={key} style={{ display: 'grid', gridTemplateColumns: '40px 1fr 30px 30px 30px', gap: 4, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, fontWeight: 900, color: ELEMENT_CSS[label] }}>{label}</span>
+            <span style={{ fontSize: 10, color: '#64748B' }}>{desc}</span>
+            <button type="button" aria-label={`${label} 빼기`} style={{ ...chip(false), justifyContent: 'center', padding: '4px 0' }}
+              onClick={() => eng.devSetPlayerBuff(key, n - 1)}>−</button>
+            <span style={{ textAlign: 'center', fontSize: 13, fontWeight: 900 }}>{n}</span>
+            <button type="button" aria-label={`${label} 더하기`} style={{ ...chip(false), justifyContent: 'center', padding: '4px 0' }}
+              onClick={() => eng.devSetPlayerBuff(key, n + 1)}>+</button>
+          </div>
+        );
+      })}
+
+      <div style={sub}>조합 47개 · 누르면 켜기/끄기</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+        {([0, 1, 2, 'install'] as const).map((t) => (
+          <button key={t} type="button" aria-pressed={target === t} onClick={() => setTarget(t)}
+            style={{ ...chip(target === t), justifyContent: 'center' }}>
+            {t === 'install' ? '설치물' : `무기 ${t + 1}`}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+        {([null, '장판', '발사', '방향'] as const).map((k) => (
+          <button key={k ?? 'all'} type="button" aria-pressed={kindFilter === k} onClick={() => setKindFilter(k)}
+            style={{ ...chip(kindFilter === k), justifyContent: 'center', fontSize: 11 }}>
+            {k ?? '전체'}
+          </button>
+        ))}
+      </div>
+      {COMBO_GROUPS.map((g) => {
+        const ids = g.ids.filter((id) => !kindFilter || COMBO_KIND[id] === kindFilter);
+        if (ids.length === 0) return null;
+        return (
+          <div key={g.label}>
+            <div style={{ fontSize: 10, color: '#64748B', margin: '6px 0 3px' }}>{g.label} ({ids.length})</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              {ids.map((id) => (
+                <button key={id} type="button" aria-pressed={isOn(id)} title={id} onClick={() => pick(id)} style={chip(isOn(id))}>
+                  {dots(comboElements(id))}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{COMBO_NAMES[id]}</span>
+                  {kindTag(COMBO_KIND[id])}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+      <div style={{ fontSize: 10, color: '#64748B', lineHeight: 1.5, marginTop: 4 }}>
+        같은 조합은 효과가 하나뿐이라 무기·설치물에 동시에 켜지지 않아요.
+        설치물은 코어 위에 최대 5개, 더 깔면 가장 오래된 것부터 빠져요.
+      </div>
+    </aside>
+  );
+}
+
+/** 최근 2초 성능 요약. 빨강 = 60fps 예산(16.7ms) 초과 */
+function PerfReadout({ eng }: { eng: GameEngine }) {
+  const p = eng.devPerf();
+  const warn = (bad: boolean): React.CSSProperties => ({ color: bad ? '#F87171' : '#F1F5F9', fontWeight: 800 });
+  const row = (label: string, value: string, bad = false) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+      <span style={{ color: '#94A3B8' }}>{label}</span><span style={warn(bad)}>{value}</span>
+    </div>
+  );
+  return (
+    <div style={{
+      fontSize: 11, lineHeight: 1.6, padding: '6px 8px', borderRadius: 8,
+      background: '#020617', border: '1px solid #334155', fontVariantNumeric: 'tabular-nums',
+    }}>
+      {row('적', `${p.enemies} / 풀 ${p.pool}`)}
+      {row('FPS', p.fps.toFixed(0), p.fps < 55)}
+      {row('최악 프레임', `${p.worstFrame.toFixed(1)}ms`, p.worstFrame > 20)}
+      {row('끊긴 프레임', `${p.slowFrames} / ${p.frames}`, p.slowFrames > 0)}
+      {row('게임 계산', `${p.logic.toFixed(1)} (최대 ${p.logicMax.toFixed(1)})`, p.logic > 8)}
+      {row('그리기 준비', p.prep.toFixed(1), p.prep > 4)}
+      {row('Pixi 그리기', `${p.draw.toFixed(1)} (최대 ${p.drawMax.toFixed(1)})`, p.draw > 6)}
+    </div>
+  );
+}
+
 // ═══════════════════════════════════════════════════════════
 //  HUD (캔버스 위에 얹는 표시/버튼) — 설계 폭 540 기준, u 배율
 // ═══════════════════════════════════════════════════════════
@@ -313,7 +533,7 @@ function Hud({ u, player, wave, timeStr, zoomedOut, snipeCharges, slotPulse, pou
   snipeCharges: number;
   slotPulse: number;
   pouch: PouchItem[];
-  buffs: { dmg: number; spd: number; multi: number };
+  buffs: { dmg: number; spd: number; multi: number; size: number };
   selected: number | null;
   notice: string;
   onZoom: () => void;
@@ -358,7 +578,7 @@ function Hud({ u, player, wave, timeStr, zoomedOut, snipeCharges, slotPulse, pou
       hint2 = pickedEl === '크기' ? '더 넓어져요' : '더 세게 끌고 늦춰요';
     }
   }
-  const buffText = [buffs.dmg ? `세기${buffs.dmg}` : '', buffs.spd ? `속도${buffs.spd}` : '', buffs.multi ? `탄+${buffs.multi}` : ''].filter(Boolean).join(' ');
+  const buffText = [buffs.dmg ? `세기${buffs.dmg}` : '', buffs.spd ? `속도${buffs.spd}` : '', buffs.multi ? `탄+${buffs.multi}` : '', buffs.size ? `크기${buffs.size}` : ''].filter(Boolean).join(' ');
   // 버튼을 누를 때 캔버스로 입력이 새지 않게 막는다 (톡=쏘기 방지)
   const stop = (e: React.PointerEvent) => e.stopPropagation();
   const panel: React.CSSProperties = {

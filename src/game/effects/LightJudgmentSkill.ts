@@ -51,6 +51,12 @@ const DMG_BOSS   = 260;
 const BOSS_STUN  = 120;
 const REG_STUN   = 40;
 const HIT_RADIUS = 88;
+/** 마커는 화면을 이 크기 칸으로 나눠 칸마다 하나만 (적 수천 마리여도 마커 수 고정) */
+const MARK_CELL = 110;
+/** 칸 중심에서 칸 꼭짓점까지 — 마커 폭발이 자기 칸 전체를 덮게 하는 반경 */
+const MARK_CELL_HALF_DIAG = MARK_CELL * 0.7072;
+/** 폭발 한 번에 히트 파티클을 뿌리는 적 수 상한 (나머지는 데미지만) */
+const HIT_FX_PER_BURST = 6;
 
 // ── 폭발 시각 ──
 const BURST_COUNT      = 48;    // 폭발당 입자 수 (LightUltimate 32 보다 증강)
@@ -76,6 +82,7 @@ interface Marker {
   lockedWX: number;
   lockedWY: number;
   fired: boolean;          // 폭발 발동됨
+  hitR: number;            // 폭발 반경 — 자기 칸 전체를 덮는다
 }
 
 interface BurstParticle {
@@ -155,20 +162,37 @@ export class LightJudgmentSkill {
   start(enemies: EnemyState[], cameraX: number, cameraY: number, canvasW: number, canvasH: number) {
     if (this.runtime && this.runtime.active) return;
 
-    // 현재 화면 내 살아있는 적 수집
-    const candidates: Array<{ idx: number; dist2: number; x: number; y: number }> = [];
-    const centerWX = cameraX + canvasW / 2;
-    const centerWY = cameraY + canvasH / 2;
+    // 화면을 MARK_CELL 칸으로 나누고, 칸마다 칸 중심에 가장 가까운 적 하나에 마커를 단다.
+    // 폭발 반경이 칸 전체를 덮으므로 화면 안 적은 전부 맞고, 마커 수는 칸 수로 고정된다.
+    const cols = Math.ceil((canvasW + 60) / MARK_CELL);
+    const rows = Math.ceil((canvasH + 60) / MARK_CELL);
+    const best = new Map<number, { idx: number; d2: number }>();
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (!e.active) continue;
-      const sx = e.x - cameraX;
-      const sy = e.y - cameraY;
-      if (sx < -30 || sx > canvasW + 30) continue;
-      if (sy < -30 || sy > canvasH + 30) continue;
+      const sx = e.x - cameraX + 30;
+      const sy = e.y - cameraY + 30;
+      if (sx < 0 || sx >= cols * MARK_CELL || sy < 0 || sy >= rows * MARK_CELL) continue;
+      const c = Math.floor(sx / MARK_CELL);
+      const r = Math.floor(sy / MARK_CELL);
+      const ddx = sx - (c + 0.5) * MARK_CELL;
+      const ddy = sy - (r + 0.5) * MARK_CELL;
+      const d2 = ddx * ddx + ddy * ddy;
+      const key = r * cols + c;
+      const cur = best.get(key);
+      if (!cur || d2 < cur.d2) best.set(key, { idx: i, d2 });
+    }
+    const candidates: Array<{ idx: number; dist2: number; x: number; y: number; hitR: number }> = [];
+    const centerWX = cameraX + canvasW / 2;
+    const centerWY = cameraY + canvasH / 2;
+    for (const { idx, d2 } of best.values()) {
+      const e = enemies[idx];
       const dx = e.x - centerWX;
       const dy = e.y - centerWY;
-      candidates.push({ idx: i, dist2: dx * dx + dy * dy, x: e.x, y: e.y });
+      candidates.push({
+        idx, dist2: dx * dx + dy * dy, x: e.x, y: e.y,
+        hitR: Math.max(HIT_RADIUS, MARK_CELL_HALF_DIAG + Math.sqrt(d2)),
+      });
     }
     // 가까운 적부터 정렬 (착-착-착 순서)
     candidates.sort((a, b) => a.dist2 - b.dist2);
@@ -195,6 +219,7 @@ export class LightJudgmentSkill {
         lockedWX: c.x,
         lockedWY: c.y,
         fired: false,
+        hitR: c.hitR,
       });
     }
 
@@ -321,7 +346,7 @@ export class LightJudgmentSkill {
         this.spawnBurstParticles(explosion, wx, wy);
         rt.explosions.push(explosion);
 
-        this.dealRadialDamage(wx, wy, enemies, particles, onKill);
+        this.dealRadialDamage(wx, wy, m.hitR, enemies, particles, onKill);
 
         // 해당 마커의 남은 차징 입자 제거 (바로 폭발로 전환된 느낌)
         rt.charges = rt.charges.filter((c) => c.markerIdx !== m.markerIdx);
@@ -386,12 +411,13 @@ export class LightJudgmentSkill {
   }
 
   private dealRadialDamage(
-    wx: number, wy: number,
+    wx: number, wy: number, radius: number,
     enemies: EnemyState[],
     particles: ParticleState[],
     onKill: (idx: number) => void,
   ) {
-    const r2 = HIT_RADIUS * HIT_RADIUS;
+    const r2 = radius * radius;
+    let fx = 0;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (!e.active) continue;
@@ -401,9 +427,12 @@ export class LightJudgmentSkill {
       const isB = isBossType(e.type);
       e.hp -= isB ? DMG_BOSS : DMG_REG;
       e.stunFrames = Math.max(e.stunFrames ?? 0, isB ? BOSS_STUN : REG_STUN);
-      spawnHitParticles(particles, e.x, e.y, COL_GOLD_BRIGHT);
-      spawnHitParticles(particles, e.x, e.y, COL_GOLD_LIGHT);
-      spawnHitParticles(particles, e.x, e.y, COL_CREAM);
+      if (fx < HIT_FX_PER_BURST) {
+        fx++;
+        spawnHitParticles(particles, e.x, e.y, COL_GOLD_BRIGHT);
+        spawnHitParticles(particles, e.x, e.y, COL_GOLD_LIGHT);
+        spawnHitParticles(particles, e.x, e.y, COL_CREAM);
+      }
       if (e.hp <= 0) onKill(i);
     }
   }

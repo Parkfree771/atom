@@ -19,6 +19,10 @@ const CIRCLE_TEX_R = 8;
 // ── 폭발 상수 ──
 const CELLS_PER_EXPLOSION = 70;
 const SHOCKWAVE_MAX_R = 130;
+// 동시에 그리는 개수 상한 — 연쇄가 커져도 그리기 비용이 고정되게 (데미지는 엔진이 따로 처리)
+const MAX_MARKS = 36;
+const MAX_RINGS = 24;
+const MAX_ARCS = 48;
 
 // ── 색상 팔레트 ──
 // 불
@@ -150,6 +154,7 @@ export class FireElectricDarkEffect {
   // ── 엔진 비주얼 커맨드 ──
 
   addMark(wx: number, wy: number, duration: number) {
+    if (this.marks.length >= MAX_MARKS) return;
     this.marks.push({
       x: wx, y: wy,
       life: 0, maxLife: duration,
@@ -159,7 +164,9 @@ export class FireElectricDarkEffect {
 
   addExplosion(wx: number, wy: number) {
     const fireColors = [COL_R500, COL_R400, COL_R300, COL_O500, COL_O400, COL_A500, COL_A400];
-    for (let i = 0; i < CELLS_PER_EXPLOSION; i++) {
+    // 불꽃 입자는 스프라이트 풀(POOL_SIZE)만큼만 — 넘치면 이번 폭발은 덜 뿌린다
+    const cells = Math.min(CELLS_PER_EXPLOSION, POOL_SIZE - this.burstCells.length);
+    for (let i = 0; i < cells; i++) {
       const angle = Math.random() * Math.PI * 2;
       const speed = 5 + Math.random() * 14;
       const sz = 2.8 + Math.random() * 4.5;
@@ -174,10 +181,11 @@ export class FireElectricDarkEffect {
         color: fireColors[Math.floor(Math.random() * fireColors.length)],
       });
     }
-    this.shockRings.push({ x: wx, y: wy, r: 10, life: 0, maxLife: 22 });
+    if (this.shockRings.length < MAX_RINGS) this.shockRings.push({ x: wx, y: wy, r: 10, life: 0, maxLife: 22 });
   }
 
   addArc(x0: number, y0: number, x1: number, y1: number) {
+    if (this.arcs.length >= MAX_ARCS) return;
     this.arcs.push({
       x0, y0, x1, y1,
       life: 0, maxLife: 16,

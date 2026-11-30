@@ -420,7 +420,7 @@ export class AbyssSkill {
 
     // uniform 주입 (lens center 는 스크린 좌표 고정)
     if (this.filter) {
-      this.filter.uniforms.uCenter = [rt.centerSX, rt.centerSY];
+      this.filter.uniforms.uCenter = [rt.centerSX + cameraX, rt.centerSY + cameraY]; // 필터는 전장 좌표
       this.filter.uniforms.uStrength = rt.lensStrength;
       this.filter.uniforms.uRadius = rt.lensRadius;
       this.filter.uniforms.uTime = this.time * 0.016;

@@ -79,6 +79,9 @@ const METEOR_TONES: MeteorTone[] = [
 ];
 
 export class EarthDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   /** ADD (작게만) — 운석 본체 약한 글로우, 폭발 약한 글로우 */
   private glowGfx: PIXI.Graphics;
@@ -97,15 +100,18 @@ export class EarthDarkEffect {
   private readonly SPAWN_INTERVAL = 9; // 매 9f마다 새 운석 (다다다닥)
 
   // 운석 spawn 반경 (좁힘 — 캐릭터 주변 집중)
-  private readonly SPAWN_MIN_DIST = 30;
-  private readonly SPAWN_MAX_DIST = 140;
+  private readonly baseSPAWN_MIN_DIST = 30;
+  get SPAWN_MIN_DIST(): number { return this.baseSPAWN_MIN_DIST * this.sizeMul; }
+  private readonly baseSPAWN_MAX_DIST = 140;
+  get SPAWN_MAX_DIST(): number { return this.baseSPAWN_MAX_DIST * this.sizeMul; }
 
   // 페이즈 길이 (PREDICT 제거 — 예고 원 X, spawn 즉시 낙하)
   private readonly FALLING_DURATION = 22; // 유성 천천히
   private readonly IMPACT_DURATION = 8;
 
   // 폭발 반경
-  readonly impactRadius = 50;
+  private readonly baseImpactRadius = 50;
+  get impactRadius(): number { return this.baseImpactRadius * this.sizeMul; }
 
   // 이번 프레임 착탄 좌표 (월드) — 엔진이 데미지 처리에 사용
   impactsThisFrame: Array<{ x: number; y: number }> = [];

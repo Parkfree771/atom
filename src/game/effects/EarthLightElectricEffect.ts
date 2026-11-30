@@ -120,6 +120,9 @@ interface EnemyRef {
 }
 
 export class EarthLightElectricEffect {
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -389,7 +392,7 @@ export class EarthLightElectricEffect {
       c.worldX = this.posX + Math.cos(c.anchorAngle) * CIRCLE_RADIUS;
       c.worldY = this.posY + Math.sin(c.anchorAngle) * CIRCLE_RADIUS;
       if (!c.readyPending) {
-        c.chargeT += dt / CRYSTAL_CHARGE_DURATION;
+        c.chargeT += (dt * this.rateMul) / CRYSTAL_CHARGE_DURATION; // 속도 강화
         if (c.chargeT >= 1) {
           c.chargeT = 1;
           c.readyPending = true;

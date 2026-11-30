@@ -7,7 +7,7 @@ import {
   LevelEvent, LevelEventResolution,
   isBossType, BOSS_TO_ELEMENT, SkillId,
   EnemyState, EnemyProjectileState, PlayerState,
-  UI_W, UI_H, BASE_X, BASE_Y, BASE_RADIUS, ENEMY_TO_ELEMENT, INSTALL_SEED_ELEMENTS,
+  UI_W, UI_H, BASE_X, BASE_Y, BASE_RADIUS, ENEMY_TO_ELEMENT, ELEMENT_DROP_CHANCE, INSTALL_SEED_ELEMENTS,
   comboIdOf, COMBO_NAMES, InstallState, FlyingElementState, SnipeShotState,
   PouchItem, BuffType, BUFF_TYPES, isElementItem, WallState,
 } from './types';
@@ -20,14 +20,14 @@ import {
 } from './entities';
 import { SpatialHash, checkProjectileEnemyCollisions, checkPlayerEnemyCollisions, checkWeaponEffectEnemyCollisions } from './collision';
 import { createParticlePool, updateParticles, spawnExplosionParticles, spawnHitParticles, spawnLevelUpParticles } from './particles';
-import { spawnWaveEnemies, getMaxEnemies } from './spawner';
+import { spawnWaveEnemies, getMaxEnemies, pickEnemyType } from './spawner';
 import { playHit, playHitChain, playHitBeam, playKill, playFieldDrop, playImpact, playMeteorImpact, playGravitonThud, playAtomicDecay, playIsotopeWarp, playDeepBoom, playRollingBoom, playDynamoClap, playRiftBurst, playMireZap, startFireRoar, stopFireRoar, setDeepHumActive, setAbyssShimmerActive, setTornadoHowlActive, setGravityWellActive, setMireSwampActive } from '../sound/gameSounds';
 import { getWeaponForElements, activateAllWeapons, updateWeaponEffects } from './weapons';
 import {
   createGameGraphics, drawGround, drawPlayer, createPlayerSprite, drawEnemies,
   drawProjectiles, drawXPOrbs, drawElementOrbs, drawParticles, drawWeaponEffects,
   drawEnemyProjectiles, drawPlayerBars,
-  createParticleRenderer, ParticleRenderState,
+  createParticleRenderer, ParticleRenderState, GROUND_DARK_BG,
   updateCamera, applyCamera,
 } from './renderer';
 import {
@@ -35,7 +35,7 @@ import {
   GameOverOverlay, createGameOverOverlay, showGameOver,
   DevPanel, createDevPanel,
 } from './ui';
-import { EffectManager } from './effects/EffectManager';
+import { EffectManager, FireBuffFx, SizeBuffFx } from './effects/EffectManager';
 import { TidalWaveSkill } from './effects/TidalWaveSkill';
 import { InfernoSkill } from './effects/InfernoSkill';
 import { EarthquakeSkill } from './effects/EarthquakeSkill';
@@ -65,6 +65,7 @@ export class GameEngine {
   private thunderStormSkill!: ThunderStormSkill;
   private lightJudgmentSkill!: LightJudgmentSkill;
   private abyssSkill!: AbyssSkill;
+  private skillLayer!: PIXI.Container;
 
   // Graphics references
   private worldContainer!: PIXI.Container;
@@ -87,7 +88,7 @@ export class GameEngine {
 
   private ui!: UIElements;
   private gameOverOverlay!: GameOverOverlay;
-  private isDark = false; // 항상 false — 게임은 화이트모드 고정
+  private isDark = false; // 게임은 화이트모드 고정 — 테스트 패널에서만 어둡게 켤 수 있음
   private devMode: boolean;
   private devPanel!: DevPanel;
   /** User-initiated pause (Esc key, window blur). Distinct from `state.paused` which is set during level-up. */
@@ -109,6 +110,8 @@ export class GameEngine {
   private _electricChainNodes: Array<{ enemyIdx: number; lastX: number; lastY: number }> = [];
   /** 단일 전기(s1:전기) 전용 타이머 — 콤보가 _electricTimer를 리셋해도 단일 체인은 독립 구동 */
   private _electricSingleTimer = 0;
+  /** 화염방사 피해 틱 누적 (속도 강화만큼 빨리 찬다) */
+  private _flameTickAcc = 0;
   private _electricSingleChainNodes: Array<{ enemyIdx: number; lastX: number; lastY: number }> = [];
   private _waterElectricStrikeTimer = 0;
   private _electricUltimateActive = false;
@@ -161,6 +164,8 @@ export class GameEngine {
   private _fedCooldown = 0;
   private _fedPending: Array<{ idx: number; x: number; y: number; timer: number }> = [];
   private _fedUsed = new Set<number>();
+  /** 이번 연쇄에서 터진 폭발 수 (FED_MAX_TOTAL에서 연쇄 종료) */
+  private _fedTotal = 0;
   /** 빛+전기+암흑 (심연 진동) — 엔진은 상태 없음, 이펙트가 사이클 관리 */
 
   private effectManager!: EffectManager;
@@ -196,8 +201,10 @@ export class GameEngine {
   pouch: PouchItem[] = [];
   /** 나무 벽 */
   walls: WallState[] = [];
-  /** 내 무기에 붙은 강화 개수 */
-  playerBuffs = { dmg: 0, spd: 0, multi: 0 };
+  /** 내 무기(3개 공통)에 붙은 강화 개수 — 세기: 데미지 / 속도·탄수: 발사 조합 / 크기: 장판 조합 */
+  playerBuffs = { dmg: 0, spd: 0, multi: 0, size: 0 };
+  /** 지금 내 무기들이 켜고 있는 조합 ID (설치물 조합은 제외) — 무기 강화 적용 대상 */
+  private _weaponIds = new Set<string>();
   private _hpSnap = new Float32Array(0);
   private _buffActive = false;
   /** 원소를 고른 채 끌어서 방향을 정하는 중 (전장 좌표) */
@@ -261,6 +268,11 @@ export class GameEngine {
     this.setupGraphics();
     this.setupInput();
     this.app.ticker.add(this.gameLoop);
+    if (this.devMode) {
+      // 테스트 모드: Pixi가 실제로 그리는 시간(렌더 텍스처 포함)을 프레임마다 누적
+      this.app.renderer.on('prerender', () => { this._perfDrawT0 = performance.now(); });
+      this.app.renderer.on('postrender', () => { this._perfDrawAcc += performance.now() - this._perfDrawT0; });
+    }
   }
 
   private setupState() {
@@ -319,13 +331,17 @@ export class GameEngine {
     this.particleRenderer = createParticleRenderer(particleLayer, this.app.renderer, this.state.particles.length);
 
     // 스킬 이펙트 — 개발서 규칙 4/7 준수 (Graphics → overlayLayer, GLSL → groundLayer)
-    this.tidalWaveSkill = new TidalWaveSkill(overlayLayer, groundLayer);
-    this.infernoSkill = new InfernoSkill(overlayLayer, groundLayer);
-    this.earthquakeSkill = new EarthquakeSkill(overlayLayer, groundLayer);
-    this.thunderStormSkill = new ThunderStormSkill(overlayLayer, groundLayer);
-    this.lightJudgmentSkill = new LightJudgmentSkill(overlayLayer, groundLayer);
+    // 필살기는 '화면' = 확대 화면 범위(skillView). skillLayer를 그 범위 왼쪽 위로 옮겨 두면
+    // 스킬 안의 스크린 좌표 그림과 (-camera 시프트한) 월드 좌표 그림이 둘 다 제자리에 그려진다.
+    this.skillLayer = new PIXI.Container();
+    overlayLayer.addChild(this.skillLayer);
+    this.tidalWaveSkill = new TidalWaveSkill(this.skillLayer, groundLayer);
+    this.infernoSkill = new InfernoSkill(this.skillLayer, groundLayer);
+    this.earthquakeSkill = new EarthquakeSkill(this.skillLayer, groundLayer);
+    this.thunderStormSkill = new ThunderStormSkill(this.skillLayer, groundLayer);
+    this.lightJudgmentSkill = new LightJudgmentSkill(this.skillLayer, groundLayer);
     // 심연 — 중력 렌즈를 worldContainer 전체에 적용 (BigBang 패턴, 적/이펙트까지 시각 왜곡)
-    this.abyssSkill = new AbyssSkill(overlayLayer, worldContainer);
+    this.abyssSkill = new AbyssSkill(this.skillLayer, worldContainer);
 
     // 적 투사체 그래픽 — glow(ADD blend) + 본체 2-layer
     this.enemyProjectileGlowGfx = new PIXI.Graphics();
@@ -558,6 +574,7 @@ export class GameEngine {
 
   private gameLoop = () => {
     if (this.destroyed) return;
+    if (this.devMode) this.perfFrameStart();
     if (this.state.gameOver) return;
     if (this.state.paused || this.userPaused) {
       this.render();
@@ -597,7 +614,11 @@ export class GameEngine {
       this.state.gameOver = true;
       showGameOver(this.gameOverOverlay, this.state, () => this.restart());
     }
+    if (!this.devMode) { this.render(); return; }
+    const tLogic = performance.now();
+    this._perfLogicMs = tLogic - this._perfLoopT0;
     this.render();
+    this._perfPrepMs = performance.now() - tLogic;
   };
 
   /** Public skill trigger — used by React touch buttons + keyboard handler. */
@@ -611,38 +632,59 @@ export class GameEngine {
     const slot = this.state.player.skills[id];
     if (!slot.unlocked) return;
     if (slot.cooldown > 0) return;
+    const sv = this.syncSkillView();
 
     if (id === 'water_tidal') {
-      this.tidalWaveSkill.start(this.state.cameraX, this.state.cameraY, CANVAS_W, CANVAS_H);
+      this.tidalWaveSkill.start(sv.x, sv.y, sv.w, sv.h);
       slot.cooldown = slot.maxCooldown;
     } else if (id === 'fire_inferno') {
-      this.infernoSkill.start(this.state.cameraX, this.state.cameraY, CANVAS_W, CANVAS_H);
+      this.infernoSkill.start(sv.x, sv.y, sv.w, sv.h);
       slot.cooldown = slot.maxCooldown;
     } else if (id === 'earth_quake') {
       this.earthquakeSkill.start(this.state.player.x, this.state.player.y);
       slot.cooldown = slot.maxCooldown;
     } else if (id === 'electric_storm') {
-      this.thunderStormSkill.start(this.state.cameraX, this.state.cameraY, CANVAS_W, CANVAS_H);
+      this.thunderStormSkill.start(sv.x, sv.y, sv.w, sv.h);
       slot.cooldown = slot.maxCooldown;
     } else if (id === 'light_judgment') {
       this.lightJudgmentSkill.start(
         this.state.enemies,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
       );
       slot.cooldown = slot.maxCooldown;
     } else if (id === 'dark_abyss') {
       this.abyssSkill.start(
         this.state.enemies,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
       );
       slot.cooldown = slot.maxCooldown;
     }
+  }
+
+  /**
+   * 필살기 범위 = 확대 화면 크기(전장의 1/4). 축소해서 보고 있어도 내 주변 확대 화면 기준.
+   * 전장 전체를 범위로 잡으면 적 수천 마리가 한꺼번에 대상이 되어 렉이 걸린다.
+   */
+  private syncSkillView() {
+    let v = this.view;
+    if (this.zoomT !== 0) {
+      const w = WORLD_W / 2;
+      const h = WORLD_H / 2;
+      const p = this.state.player;
+      v = {
+        x: Math.max(0, Math.min(WORLD_W - w, p.x - w / 2)),
+        y: Math.max(0, Math.min(WORLD_H - h, p.y - h * 0.55)),
+        w, h,
+      };
+    }
+    this.skillLayer.position.set(v.x, v.y);
+    return v;
   }
 
   private updateSkills() {
@@ -651,6 +693,7 @@ export class GameEngine {
       const s = skills[key as SkillId];
       if (s.cooldown > 0) s.cooldown--;
     }
+    const sv = this.syncSkillView();
 
     // 물 스킬 업데이트 + 데미지 판정
     if (this.tidalWaveSkill.isActive()) {
@@ -658,10 +701,10 @@ export class GameEngine {
         1,
         this.state.enemies,
         this.state.particles,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
         (idx) => this.killEnemy(idx),
       );
     }
@@ -672,10 +715,10 @@ export class GameEngine {
         1,
         this.state.enemies,
         this.state.particles,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
         (idx) => this.killEnemy(idx),
       );
     }
@@ -686,10 +729,10 @@ export class GameEngine {
         1,
         this.state.enemies,
         this.state.particles,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
         (idx) => this.killEnemy(idx),
         (frames) => {
           this.state.shakeFrames = Math.max(this.state.shakeFrames, frames);
@@ -703,10 +746,10 @@ export class GameEngine {
         1,
         this.state.enemies,
         this.state.particles,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
         (idx) => this.killEnemy(idx),
       );
     }
@@ -717,10 +760,10 @@ export class GameEngine {
         1,
         this.state.enemies,
         this.state.particles,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
         (idx) => this.killEnemy(idx),
       );
     }
@@ -731,10 +774,10 @@ export class GameEngine {
         1,
         this.state.enemies,
         this.state.particles,
-        this.state.cameraX,
-        this.state.cameraY,
-        CANVAS_W,
-        CANVAS_H,
+        sv.x,
+        sv.y,
+        sv.w,
+        sv.h,
         (idx) => this.killEnemy(idx),
       );
     }
@@ -1550,6 +1593,7 @@ export class GameEngine {
     // ── 슬롯별 이펙트 ID 계산 (슬롯 변경 시에만 재계산) ──
     if (this._activeEffectsDirty || this._activeEffectsCache === null) {
       const cache = new Set<string>();
+      this._weaponIds.clear();
       for (const slot of player.weaponSlots) {
         const filled: ElementType[] = [];
         for (const el of slot.elements) {
@@ -1568,6 +1612,7 @@ export class GameEngine {
           id = `s1:${[...uniq][0]}`;
         }
         cache.add(id);
+        this._weaponIds.add(id);
       }
       // 전장에 깔린 설치물도 각자 자기 조합 효과를 켠다 (위치는 설치물 자리)
       for (const ins of this.installs) if (!ins.restart) cache.add(ins.id);
@@ -1575,6 +1620,15 @@ export class GameEngine {
       this._activeEffectsDirty = false;
     }
     const activeEffects = this._activeEffectsCache;
+
+    // 무기 강화(속도·탄수) → 이펙트 안쪽 충전/발사 타이머로 쏘는 발사 조합에 전달
+    for (const [id, fx] of FIRE_BUFF_FX) {
+      if (activeEffects.has(id)) this.effectManager.setFireBuff(fx, this.rateMul(id), this.extraShots(id));
+    }
+    // 크기 강화 → 범위를 이펙트 안에서 정하는 장판 조합에 전달
+    for (const [id, fx] of FIELD_SIZE_FX) {
+      if (activeEffects.has(id)) this.effectManager.setSizeMul(fx, this.sizeMul(id));
+    }
 
     // ── 후방호환 플래그 (본체 로직이 has* 이름으로 참조) ──
     // 단일 원소 플래그는 "어느 슬롯이 그 원소만 담았을 때" true.
@@ -2175,7 +2229,8 @@ export class GameEngine {
         const inner2 = inner * inner;
         const outer2 = outer * outer;
         // 바깥 링일수록 데미지 약간 더 (14/18/22)
-        const dmg = b.radius < 67 ? 14 : b.radius < 105 ? 18 : 22;
+        const ringR = b.radius / this.sizeMul('c2:불,흙'); // 크기 강화 전 반경으로 링 단계 판별
+        const dmg = ringR < 67 ? 14 : ringR < 105 ? 18 : 22;
         const burstCandidates = this.spatialHash.query(px, py, outer * 2, outer * 2, enemies.length);
         for (let ci = 0; ci < burstCandidates.length; ci++) {
           const i = burstCandidates[ci];
@@ -2843,7 +2898,7 @@ export class GameEngine {
       // 충전 완료 시 타겟 수집 → 이펙트에 전달 (최대 N마리)
       if (this.effectManager.lightElectricDarkChargeReady()) {
         const center = this.effectManager.lightElectricDarkGatherPoint() ?? { x: px, y: py };
-        const maxN = this.effectManager.lightElectricDarkMaxStrikeTargets();
+        const maxN = this.effectManager.lightElectricDarkMaxStrikeTargets() + this.extraShots('c3:빛,암흑,전기') * 2; // 탄수 1개당 +2
         const cands = this.findClosestEnemies(center.x, center.y, SJ_BURST_RANGE, maxN);
         const targets = cands.map(c => ({
           worldX: enemies[c.idx].x,
@@ -3087,8 +3142,8 @@ export class GameEngine {
 
       const FED_MARK_FIRST = 40;   // 첫 마크 대기 (프레임) — 암흑 마크 충분히 보임
       const FED_MARK_BRANCH = 18;  // 분기 마크 대기 — 연쇄 과정이 눈에 보이는 속도
-      const FED_BRANCHES = 3;      // 폭발당 분기 수
-      const FED_COOLDOWN = 110;
+      const FED_BRANCHES = 3 + this.extraShots('c3:불,암흑,전기');      // 폭발당 분기 수 (+탄수)
+      const FED_COOLDOWN = 110 / this.rateMul('c3:불,암흑,전기');
       const FED_RANGE = 450;       // 첫 타겟 탐색 범위
       const FED_HOP_RANGE = 250;   // 분기 탐색 범위
       const FED_BURST_R = 90;      // 폭발 광역 반경
@@ -3096,6 +3151,10 @@ export class GameEngine {
       const FED_SPLASH_DMG = 30;   // 폭발 주변 뎀
       const FED_CHAIN_DMG = 20;    // 전기 전이 뎀
       const FED_KNOCKBACK = 22;    // 폭발 넉백
+      // 몹이 빽빽하면 1→3→9→27→81→… 끝없이 번져 화면 전체가 한꺼번에 터진다 (렉).
+      // 동시에 대기하는 폭발(연쇄 앞줄)과 연쇄 한 번의 총 폭발 수를 묶어 둔다.
+      const FED_MAX_FRONT = 27;    // 1→3→9→27 까지는 그대로, 그 뒤로는 27개씩 번진다
+      const FED_MAX_TOTAL = 150;   // 연쇄 한 번에 최대 폭발 수 → 이후 쿨다운
 
       // ── 새 체인 시작 ──
       if (this._fedPending.length === 0) {
@@ -3118,6 +3177,7 @@ export class GameEngine {
             this._fedUsed.clear();
             this._fedUsed.add(bestIdx);
             this._fedCooldown = 0;
+            this._fedTotal = 0;
             this.effectManager.addFEDMark(e.x, e.y, FED_MARK_FIRST);
           }
         }
@@ -3138,6 +3198,7 @@ export class GameEngine {
 
           // ── 타이머 만료 → 폭발! ──
           explosionsThisFrame++;
+          this._fedTotal++;
           const te = enemies[p.idx];
           const detX = (te && te.active) ? te.x : p.x;
           const detY = (te && te.active) ? te.y : p.y;
@@ -3188,7 +3249,12 @@ export class GameEngine {
           }
           // 가까운 순 정렬, 최대 BRANCHES개
           candidates.sort((a, b) => a.d2 - b.d2);
-          const branchCount = Math.min(FED_BRANCHES, candidates.length);
+          // 앞줄이 꽉 찼거나 총 폭발 수에 닿으면 더 번지지 않는다 (남은 대기 폭발만 마저 터짐)
+          const room = Math.min(
+            FED_MAX_FRONT - newPending.length - pi,
+            FED_MAX_TOTAL - this._fedTotal - newPending.length - pi,
+          );
+          const branchCount = Math.max(0, Math.min(FED_BRANCHES, candidates.length, room));
 
           for (let bi = 0; bi < branchCount; bi++) {
             const ne = enemies[candidates[bi].idx];
@@ -3223,6 +3289,7 @@ export class GameEngine {
       this._fedPending = [];
       this._fedUsed.clear();
       this._fedCooldown = 0;
+      this._fedTotal = 0;
     }
 
     // ── 흙+빛+암흑 3단계: 천지섬광 (Earth Flash) ──
@@ -3696,7 +3763,7 @@ export class GameEngine {
       if (this.effectManager.waterLightElectricChargeReady()) {
         const MAX_RANGE = 700;
         const MAX_RANGE2 = MAX_RANGE * MAX_RANGE;
-        const maxN = this.effectManager.waterLightElectricMaxStrikeTargets();
+        const maxN = this.effectManager.waterLightElectricMaxStrikeTargets() + this.extraShots('c3:물,빛,전기') * 2; // 탄수 1개당 +2
 
         const candidates: Array<{ idx: number; d2: number }> = [];
         const rangeCandidates = this.spatialHash.query(px, py, MAX_RANGE * 2, MAX_RANGE * 2, enemies.length);
@@ -3801,7 +3868,7 @@ export class GameEngine {
       if (this.effectManager.fireLightElectricChargeReady()) {
         const MAX_RANGE = 700;
         const MAX_RANGE2 = MAX_RANGE * MAX_RANGE;
-        const maxN = this.effectManager.fireLightElectricMaxStrikeTargets();
+        const maxN = this.effectManager.fireLightElectricMaxStrikeTargets() + this.extraShots('c3:불,빛,전기') * 2; // 탄수 1개당 +2
 
         const candidates: Array<{ idx: number; d2: number }> = [];
         const rangeCandidates = this.spatialHash.query(px, py, MAX_RANGE * 2, MAX_RANGE * 2, enemies.length);
@@ -4060,31 +4127,34 @@ export class GameEngine {
         }> = [];
         const used = new Set<number>();
 
+        const perCrystal = 1 + this.extraShots('c3:빛,전기,흙');
         for (const r of readyList) {
-          let bestIdx = -1;
-          let bestD2 = Infinity;
-          const crystalCandidates = this.spatialHash.query(r.worldX, r.worldY, MAX_RANGE * 2, MAX_RANGE * 2, enemies.length);
-          for (let ci = 0; ci < crystalCandidates.length; ci++) {
-            const i = crystalCandidates[ci];
-            const e = enemies[i];
-            if (!e.active || used.has(i)) continue;
-            const dx = e.x - r.worldX;
-            const dy = e.y - r.worldY;
-            const d2 = dx * dx + dy * dy;
-            if (d2 < bestD2 && d2 <= MAX_RANGE2) {
-              bestD2 = d2;
-              bestIdx = i;
+          for (let shot = 0; shot < perCrystal; shot++) {
+            let bestIdx = -1;
+            let bestD2 = Infinity;
+            const crystalCandidates = this.spatialHash.query(r.worldX, r.worldY, MAX_RANGE * 2, MAX_RANGE * 2, enemies.length);
+            for (let ci = 0; ci < crystalCandidates.length; ci++) {
+              const i = crystalCandidates[ci];
+              const e = enemies[i];
+              if (!e.active || used.has(i)) continue;
+              const dx = e.x - r.worldX;
+              const dy = e.y - r.worldY;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < bestD2 && d2 <= MAX_RANGE2) {
+                bestD2 = d2;
+                bestIdx = i;
+              }
             }
-          }
-          if (bestIdx >= 0) {
-            used.add(bestIdx);
-            const e = enemies[bestIdx];
-            fires.push({
-              crystalIdx: r.crystalIdx,
-              targetX: e.x,
-              targetY: e.y,
-              enemyIdx: bestIdx,
-            });
+            if (bestIdx >= 0) {
+              used.add(bestIdx);
+              const e = enemies[bestIdx];
+              fires.push({
+                crystalIdx: r.crystalIdx,
+                targetX: e.x,
+                targetY: e.y,
+                enemyIdx: bestIdx,
+              });
+            } else break; // 더 쏠 적이 없음
           }
         }
         if (fires.length > 0) {
@@ -4306,7 +4376,7 @@ export class GameEngine {
       const CHAIN_RANGE = 400;
       const CHAIN_HOP = 200;
       const MAX_CHAIN = 8;
-      const FIRE_ELECTRIC_COOLDOWN = 90; // 1.5초마다 새 체인
+      const FIRE_ELECTRIC_COOLDOWN = 90 / this.rateMul('c2:불,전기'); // 1.5초마다 새 체인 (속도 강화로 단축)
       const EXPLOSION_DELAY = 10; // 적 도달 후 10f 지연 후 폭발
       const CHAIN_DELAY_PER_HOP = 5; // 1단계 전기와 동일 (체인 시차)
       const CHAIN_DAMAGE_MAX = 10;
@@ -4317,7 +4387,7 @@ export class GameEngine {
         this._fireElectricTimer = 0;
 
         // 3개 체인을 동시에 발사 (공용 used set으로 체인끼리 중복 타겟 방지)
-        const NUM_CHAINS = 3;
+        const NUM_CHAINS = 3 + this.extraShots('c2:불,전기'); // +탄수
         const globalUsed = new Set<number>();
         const allChainTargets: number[] = []; // 노드 추적용 (모든 체인 통합)
 
@@ -4467,7 +4537,7 @@ export class GameEngine {
 
       // 차징 완료 → 3개 체인 동시 발사
       if (this.effectManager.lightElectricChainFired()) {
-        const NUM_CHAINS = 3;
+        const NUM_CHAINS = 3 + this.extraShots('c2:빛,전기'); // +탄수
         const globalUsed = new Set<number>();
 
         for (let chainNum = 0; chainNum < NUM_CHAINS; chainNum++) {
@@ -4554,8 +4624,8 @@ export class GameEngine {
     // 동시 1단계 체인 발사 (각 5연쇄). 1단계 fireChain 패턴을 N개 그룹 동시 실행.
     if (hasElectricUltimate) {
       const px = (this._installById.get('ult:전기') ?? player).x, py = (this._installById.get('ult:전기') ?? player).y;
-      const BURST_INTERVAL = 30;        // 0.5초 주기
-      const CHAIN_GROUPS = 8;           // 사방 동시 체인 수
+      const BURST_INTERVAL = 30 / this.rateMul('ult:전기');         // 0.5초 주기 (속도 강화로 단축)
+      const CHAIN_GROUPS = 8 + this.extraShots('ult:전기');      // 사방 동시 체인 수 (+탄수)
       const CHAIN_HOPS = 5;             // 각 체인 5연쇄 (1단계와 동일)
       const FIRST_RANGE = 400;          // 첫 적까지 거리
       const HOP_RANGE = 180;            // 체인 hop 사거리
@@ -4841,8 +4911,10 @@ export class GameEngine {
     // **1프레임에 1발씩** 우수수 캐스케이드 발사. 적중 시 단일 타겟 데미지.
     if (hasLightUltimate) {
       const px = (this._installById.get('ult:빛') ?? player).x, py = (this._installById.get('ult:빛') ?? player).y;
-      const BOLTS_PER_VOLLEY = 10;     // 한 볼리당 발사체 수 (가까운 N명)
-      const VOLLEY_REST_FRAMES = 4;    // 볼리 종료 후 다음 볼리까지 쉼 (총 사이클 ≈ 14f)
+      const lightUltRate = this.rateMul('ult:빛');
+      const BOLTS_PER_VOLLEY = 10 + this.extraShots('ult:빛') * 2;  // 한 볼리당 발사체 수 (가까운 N명, 탄수 1개당 +2)
+      const VOLLEY_REST_FRAMES = Math.max(1, Math.round(4 / lightUltRate)); // 볼리 종료 후 다음 볼리까지 쉼
+      const BOLTS_PER_FRAME = Math.max(1, Math.round(lightUltRate));       // 속도 강화: 한 프레임에 여러 발
       const TARGET_RANGE = 800;        // 적 탐색 범위
       const BOLT_DAMAGE = 16;          // 적중 데미지 (단일 타겟)
       const NODE_MAX_TRAVEL = 120;     // 풀 재사용 방어 거리 임계값
@@ -4860,17 +4932,19 @@ export class GameEngine {
 
       // ── 캐스케이드 발사: 큐가 비어있지 않으면 1발씩 우수수 ──
       if (this._lightUltimateVolleyQueue.length > 0) {
-        const next = this._lightUltimateVolleyQueue.shift()!;
-        const e = enemies[next.enemyIdx];
-        // 적이 살아있으면 발사. 죽었으면 그냥 스킵하고 다음 프레임 큐 처리
-        if (e && e.active) {
-          const id = this.effectManager.fireLightUltimateBolt(e.x, e.y);
-          if (id > 0) {
-            this._lightUltimateBoltMap.set(id, {
-              enemyIdx: next.enemyIdx,
-              lastX: e.x,
-              lastY: e.y,
-            });
+        for (let b = 0; b < BOLTS_PER_FRAME && this._lightUltimateVolleyQueue.length > 0; b++) {
+          const next = this._lightUltimateVolleyQueue.shift()!;
+          const e = enemies[next.enemyIdx];
+          // 적이 살아있으면 발사. 죽었으면 그냥 스킵하고 다음 프레임 큐 처리
+          if (e && e.active) {
+            const id = this.effectManager.fireLightUltimateBolt(e.x, e.y);
+            if (id > 0) {
+              this._lightUltimateBoltMap.set(id, {
+                enemyIdx: next.enemyIdx,
+                lastX: e.x,
+                lastY: e.y,
+              });
+            }
           }
         }
       } else {
@@ -4956,7 +5030,7 @@ export class GameEngine {
     if (hasEarthUltimate) {
       const px = (this._installById.get('ult:흙') ?? player).x, py = (this._installById.get('ult:흙') ?? player).y;
       const METEOR_DAMAGE = 45;          // 운석 1발당 데미지 (중간 사이즈)
-      const DAMAGE_RADIUS = 100;         // 광역 데미지
+      const DAMAGE_RADIUS = 100 * this.sizeMul('ult:흙'); // 광역 데미지 (크기 강화)
       const KNOCKBACK_MAX = 18;
       const METEOR_STUN_FRAMES = 90;     // 1.5초/운석 (overlap으로 누적 스턴)
 
@@ -5285,7 +5359,9 @@ export class GameEngine {
       this.effectManager.updateFirePosition(px, py);
       this.effectManager.updateFireDirection(fireAngle);
       startFireRoar();
-      if (this.state.frameCount % 10 === 0) {
+      this._flameTickAcc += this.rateMul('s1:불');
+      if (this._flameTickAcc >= 10) {
+        this._flameTickAcc -= 10;
         const fireConeCandidates = this.spatialHash.query(px, py, fireRange * 2, fireRange * 2, enemies.length);
         for (let ci = 0; ci < fireConeCandidates.length; ci++) {
           const i = fireConeCandidates[ci];
@@ -5363,14 +5439,15 @@ export class GameEngine {
     if (activeEffects.has('s1:전기')) {
       const px = (this._installById.get('s1:전기') ?? player).x, py = (this._installById.get('s1:전기') ?? player).y;
       this._electricSingleTimer += 1;
-      if (this._electricSingleTimer >= 120) {
+      if (this._electricSingleTimer >= 120 / this.rateMul('s1:전기')) {
         this._electricSingleTimer = 0;
         const range = 400;
         const chainRange = 180;
         const chainTargets: number[] = [];
         const used = new Set<number>();
         let curX = px, curY = py;
-        for (let chain = 0; chain < 10; chain++) {
+        const hops = 10 + this.extraShots('s1:전기');
+        for (let chain = 0; chain < hops; chain++) {
           const maxD = chain === 0 ? range : chainRange;
           const maxD2 = maxD * maxD;
           // SpatialHash 기반 후보 쿼리 — 풀 재사용 버퍼 (다음 query 호출 전까지만 유효)
@@ -5497,6 +5574,8 @@ export class GameEngine {
 
   private autoAttack() {
     const { player, enemies, projectiles } = this.state;
+    // 기본탄은 무기에 원소가 하나도 없을 때만 나간다 (원소를 끼우면 조합 스킬이 대신한다)
+    if (player.weaponSlots.some((s) => s.elements.some((el) => el !== null))) return;
     const buffs = this.playerBuffs;
 
     this.state.autoAttackTimer++;
@@ -5590,6 +5669,162 @@ export class GameEngine {
     this.flying = this.flying.filter((f) => !f.target && !f.spot && !f.wall);
     this._activeEffectsDirty = true;
   }
+  // ── 성능 측정 (테스트 모드) ──
+  // 최근 PERF_N 프레임의 [프레임 간격, 게임 계산, 그리기 준비, Pixi 그리기] ms를 링버퍼로 보관.
+  private static readonly PERF_N = 120;
+  private _perfInterval = new Float32Array(GameEngine.PERF_N);
+  private _perfLogic = new Float32Array(GameEngine.PERF_N);
+  private _perfPrep = new Float32Array(GameEngine.PERF_N);
+  private _perfDraw = new Float32Array(GameEngine.PERF_N);
+  private _perfIdx = 0;
+  private _perfCount = 0;
+  private _perfLoopT0 = 0;
+  private _perfLogicMs = 0;
+  private _perfPrepMs = 0;
+  private _perfDrawT0 = 0;
+  private _perfDrawAcc = 0;
+
+  /** 직전 프레임 측정값을 기록하고 이번 프레임 측정을 시작 */
+  private perfFrameStart() {
+    const now = performance.now();
+    if (this._perfLoopT0 > 0) {
+      const i = this._perfIdx;
+      this._perfInterval[i] = now - this._perfLoopT0;
+      this._perfLogic[i] = this._perfLogicMs;
+      this._perfPrep[i] = this._perfPrepMs;
+      this._perfDraw[i] = this._perfDrawAcc;
+      this._perfIdx = (i + 1) % GameEngine.PERF_N;
+      if (this._perfCount < GameEngine.PERF_N) this._perfCount++;
+    }
+    this._perfLoopT0 = now;
+    this._perfLogicMs = 0;
+    this._perfPrepMs = 0;
+    this._perfDrawAcc = 0;
+  }
+
+  /** 최근 2초 성능 요약 (테스트 패널이 읽음) */
+  devPerf() {
+    const n = this._perfCount;
+    let iSum = 0, iMax = 0, lSum = 0, lMax = 0, pSum = 0, dSum = 0, dMax = 0, slow = 0;
+    for (let k = 0; k < n; k++) {
+      const iv = this._perfInterval[k];
+      iSum += iv; if (iv > iMax) iMax = iv;
+      if (iv > 20) slow++; // 60fps(16.7ms)를 확실히 놓친 프레임
+      lSum += this._perfLogic[k]; if (this._perfLogic[k] > lMax) lMax = this._perfLogic[k];
+      pSum += this._perfPrep[k];
+      dSum += this._perfDraw[k]; if (this._perfDraw[k] > dMax) dMax = this._perfDraw[k];
+    }
+    let active = 0;
+    for (const e of this.state.enemies) if (e.active) active++;
+    const d = n || 1;
+    return {
+      fps: iSum > 0 ? (n * 1000) / iSum : 0,
+      worstFrame: iMax,
+      slowFrames: slow,
+      frames: n,
+      logic: lSum / d, logicMax: lMax,
+      prep: pSum / d,
+      draw: dSum / d, drawMax: dMax,
+      enemies: active,
+      pool: this.state.enemies.length,
+    };
+  }
+
+  /**
+   * 스트레스 테스트: 전장 위쪽에 적 count마리를 한꺼번에 깐다 (풀이 모자라면 늘림).
+   * 실제 스폰 비율(spawner 가중치)을 따르고, 테스트가 끊기지 않게 체력 안 깎임을 켠다.
+   */
+  devStress(count: number) {
+    const enemies = this.state.enemies;
+    let free = 0;
+    for (const e of enemies) if (!e.active) free++;
+    if (free < count) enemies.push(...createEnemyPool(count - free));
+    // 무리 단위로 뭉쳐서 (중심 ± 75px) 위쪽 띠(y 60~760)에 고르게 뿌린다
+    const PACK = 25;
+    for (let made = 0; made < count; made += PACK) {
+      const cx = 80 + Math.random() * 920;
+      const cy = 60 + Math.random() * 700;
+      for (let k = 0; k < PACK && made + k < count; k++) {
+        spawnEnemy(enemies, pickEnemyType(this.state.wave), cx, cy, 0, 0, this.state.wave);
+      }
+    }
+    this.devInvincible = true;
+  }
+
+  /** 스트레스 테스트: 코어 앞을 가로막는 안 부서지는 벽 두 개 (병목 만들기) */
+  devStressWalls() {
+    const y = BASE_Y - 330;
+    const HUGE = 1e9;
+    this.walls = this.walls.filter((w) => w.maxHp !== HUGE);
+    this.walls.push(
+      { x: 290, y, angle: 0, len: WALL_MAX_LEN, hp: HUGE, maxHp: HUGE, flash: 0 },
+      { x: 790, y, angle: 0, len: WALL_MAX_LEN, hp: HUGE, maxHp: HUGE, flash: 0 },
+    );
+  }
+
+  /** 테스트: 무기 하나(0~2)의 3칸을 통째로 바꾼다 (null = 빈칸). 같은 조합 설치물이 깔려 있으면 치운다. */
+  devSetWeapon(index: number, elements: (ElementType | null)[]) {
+    const slot = this.state.player.weaponSlots[index];
+    if (!slot) return;
+    slot.elements = [elements[0] ?? null, elements[1] ?? null, elements[2] ?? null];
+    slot.weapon = null;
+    const id = this.devWeaponComboId(index);
+    if (id) this.devRemoveInstall(id);
+    this._activeEffectsDirty = true;
+    this.slotPulse = 30;
+  }
+  devWeaponComboId(index: number): string | null {
+    const slot = this.state.player.weaponSlots[index];
+    return slot ? comboIdOf(slot.elements.filter((e): e is ElementType => e !== null)) : null;
+  }
+  devHasInstall(id: string): boolean { return this._installById.has(id); }
+  /** 테스트: 내 무기 강화 개수를 직접 정한다 (0~BUFF_CAP) */
+  devSetPlayerBuff(key: 'dmg' | 'spd' | 'multi' | 'size', n: number) {
+    this.playerBuffs[key] = Math.max(0, Math.min(BUFF_CAP, n));
+  }
+  devBuffCap(): number { return BUFF_CAP; }
+
+  /** 테스트: 배경을 어둡게 (밝은 배경에서 안 보이는 이펙트 확인용) */
+  devSetDarkGround(dark: boolean) {
+    this.isDark = dark;
+    drawGround(this.groundGfx, dark);
+    this.app.renderer.background.color = dark ? GROUND_DARK_BG : 0xFAFBFC;
+  }
+  isDarkGround(): boolean { return this.isDark; }
+
+  /** 테스트: 조합을 설치물로 내 앞에 깐다. 이미 깔려 있으면 치운다 (토글). */
+  devToggleInstall(elements: ElementType[]) {
+    const id = comboIdOf(elements);
+    if (!id) return;
+    if (this._installById.has(id)) { this.devRemoveInstall(id); return; }
+    // 같은 조합 효과는 하나뿐이라 무기와 설치물에 동시에 못 켠다 → 무기 쪽을 비운다
+    for (let i = 0; i < this.state.player.weaponSlots.length; i++) {
+      if (this.devWeaponComboId(i) === id) this.devSetWeapon(i, [null, null, null]);
+    }
+    if (this.installs.length >= MAX_INSTALLS) this.devRemoveInstall(this.installs[0].id);
+    // 코어 위쪽 가로줄 5자리 중 비어 있는 곳
+    const y = BASE_Y - 420;
+    const spots = [540, 300, 780, 120, 960];
+    const x = spots.find((sx) => this.installs.every((o) => Math.hypot(o.x - sx, o.y - y) > 120)) ?? 540;
+    const TEST_LIFE = 10 * 60 * 60;
+    const ins: InstallState = {
+      x, y, elements: [...elements], id,
+      life: TEST_LIFE, maxLife: TEST_LIFE, pulse: 30,
+      buffs: { dmg: 0, size: 0, eff: 0 },
+    };
+    this.installs.push(ins);
+    this._installById.set(id, ins);
+    this._activeEffectsDirty = true;
+  }
+
+  private devRemoveInstall(id: string) {
+    const ins = this._installById.get(id);
+    if (!ins) return;
+    this._installById.delete(id);
+    this.installs = this.installs.filter((o) => o !== ins);
+    this._activeEffectsDirty = true;
+  }
+
   /** 전장 중간에 적 한 무리 소환 (원소 적 섞임) */
   devSpawnPack() {
     const cx = 200 + Math.random() * 680;
@@ -5602,7 +5837,7 @@ export class GameEngine {
   }
 
   devClearSlots() {
-    this.playerBuffs = { dmg: 0, spd: 0, multi: 0 };
+    this.playerBuffs = { dmg: 0, spd: 0, multi: 0, size: 0 };
     for (const slot of this.state.player.weaponSlots) {
       slot.elements = [null, null, null];
       slot.weapon = null;
@@ -5820,7 +6055,7 @@ export class GameEngine {
     this.state.player.xp += Math.round(e.xp * this.state.player.stats.xpGainMul);
     // 원소 적: 원소가 튀어나와 근처 설치물로 빨려 들거나 / 새 설치물이 되거나 / 나에게 날아온다
     const dropped = ENEMY_TO_ELEMENT[e.type];
-    if (dropped) this.routeElement(dropped, e.x, e.y);
+    if (dropped) { if (Math.random() < ELEMENT_DROP_CHANCE[dropped]) this.routeElement(dropped, e.x, e.y); }
     else if (e.type === 'wood') this.routeElement('나무', e.x, e.y);
     else if (!wasBoss) {
       // 일반 적은 가끔 강화 아이템을 떨어뜨린다 (탱크가 잘 준다)
@@ -5991,6 +6226,7 @@ export class GameEngine {
     if (item === '세기' && b.dmg < BUFF_CAP) { b.dmg++; return true; }
     if (item === '속도' && b.spd < BUFF_CAP) { b.spd++; return true; }
     if (item === '탄수' && b.multi < BUFF_CAP) { b.multi++; return true; }
+    if (item === '크기' && b.size < BUFF_CAP) { b.size++; return true; }
     return false;
   }
 
@@ -6036,8 +6272,8 @@ export class GameEngine {
       this.addElementToSlot(item);
     } else if (item === '나무') {
       this.say('나무는 전장에 던져서 벽을 세워요'); return;
-    } else if (item === '크기' || item === '효과') {
-      this.say(`${item}는 설치물에 던져서 써요`); return;
+    } else if (item === '효과') {
+      this.say('효과는 설치물에 던져서 써요'); return;
     } else if (!this.applyPlayerBuff(item)) {
       this.say(`${item} 강화는 ${BUFF_CAP}번까지예요`); return;
     }
@@ -6194,10 +6430,21 @@ export class GameEngine {
     playAtomicDecay();
   }
 
-  /** 설치물 크기 배율 (크기 강화 1개당 +30%). 내 무기는 항상 1. */
+  /** 장판 크기 배율 (크기 강화 1개당 +30%) — 설치물이면 그 설치물의, 내 무기면 무기의 강화 */
   private sizeMul(id: string): number {
     const ins = this._installById.get(id);
-    return ins ? 1 + ins.buffs.size * 0.3 : 1;
+    if (ins) return 1 + ins.buffs.size * 0.3;
+    return this._weaponIds.has(id) ? 1 + this.playerBuffs.size * 0.3 : 1;
+  }
+
+  /** 발사 조합의 연사 배율 (속도 강화 1개당 +22%, 발사 간격 ÷ 이 값). 내 무기 조합에만. */
+  private rateMul(id: string): number {
+    return this._weaponIds.has(id) && !this._installById.has(id) ? 1 + this.playerBuffs.spd * 0.22 : 1;
+  }
+
+  /** 발사 조합에 탄수 강화로 더해지는 발수 (1개당 +1). 내 무기 조합에만. */
+  private extraShots(id: string): number {
+    return this._weaponIds.has(id) && !this._installById.has(id) ? this.playerBuffs.multi : 0;
   }
 
   /** 방향을 정해서 던진 설치물이면 그 방향, 아니면 자동 조준 값 */
@@ -6739,7 +6986,7 @@ export class GameEngine {
     this.selected = null;
     this.notice = '';
     this.walls = [];
-    this.playerBuffs = { dmg: 0, spd: 0, multi: 0 };
+    this.playerBuffs = { dmg: 0, spd: 0, multi: 0, size: 0 };
     this.aimDrag = null;
     this._bossQueueIndex = 0;
     this._activeEffectsDirty = true;
@@ -6786,6 +7033,24 @@ const WALL_MAX_LEN = 520;
 const WALL_HP = 450;
 const WALL_THICK = 11;
 /** 크기 강화를 받을 수 있는 설치물 (범위 값을 켤 때 넘기는 장판 종류) */
+/** 이펙트 안쪽 충전/발사 타이머로 쏘는 발사 조합 — 무기 강화(속도·탄수)를 이펙트에 직접 넘긴다 */
+const FIRE_BUFF_FX: ReadonlyArray<[string, FireBuffFx]> = [
+  ['s1:빛', 'lightEffect'], ['c2:물,빛', 'waterLightEffect'], ['c2:불,빛', 'fireLightEffect'],
+  ['c2:빛,흙', 'earthLightEffect'], ['c2:빛,전기', 'lightElectricEffect'],
+  ['c3:물,빛,전기', 'waterLightElectricEffect'], ['c3:불,빛,전기', 'fireLightElectricEffect'],
+  ['c3:빛,암흑,전기', 'lightElectricDarkEffect'], ['c3:빛,전기,흙', 'earthLightElectricEffect'],
+  ['ult:불', 'fireUltimateEffect'], ['c3:물,불,빛', 'waterFireLightEffect'], ['c3:물,빛,흙', 'waterEarthLightEffect'],
+];
+/** 범위를 이펙트 안에서 정하는 장판 조합 — 크기 강화를 이펙트에 직접 넘긴다 */
+const FIELD_SIZE_FX: ReadonlyArray<[string, SizeBuffFx]> = [
+  ['ult:물', 'waterUltimateEffect'], ['ult:흙', 'earthUltimateEffect'], ['c2:물,불', 'waterFireEffect'],
+  ['c2:불,암흑', 'fireDarkEffect'], ['c2:불,흙', 'earthFireEffect'], ['c2:빛,암흑', 'lightDarkEffect'],
+  ['c2:암흑,전기', 'electricDarkEffect'], ['c2:암흑,흙', 'earthDarkEffect'], ['c3:물,빛,암흑', 'waterLightDarkEffect'],
+  ['c3:불,빛,암흑', 'fireLightDarkEffect'], ['c3:불,암흑,흙', 'earthFireDarkEffect'], ['c3:빛,암흑,흙', 'earthLightDarkEffect'],
+  ['c3:물,불,전기', 'waterFireElectricEffect'], ['c3:물,불,흙', 'waterEarthFireEffect'], ['c3:불,전기,흙', 'earthFireElectricEffect'],
+  ['c3:불,빛,흙', 'earthFireLightEffect'], ['c3:물,암흑,흙', 'waterEarthDarkEffect'], ['c3:물,불,암흑', 'waterFireDarkEffect'],
+  ['c3:물,암흑,전기', 'waterElectricDarkEffect'],
+];
 const SIZE_IDS = new Set(['s1:물', 's1:흙', 's1:암흑', 'ult:암흑', 'c2:물,암흑', 'c2:물,전기', 'c2:물,흙', 'c2:전기,흙', 'c3:물,전기,흙', 'c3:암흑,전기,흙']);
 const _orbTmp = { x: 0, y: 0 };
 

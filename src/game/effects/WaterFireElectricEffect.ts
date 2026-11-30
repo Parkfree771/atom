@@ -167,6 +167,9 @@ interface ChainLink {
 }
 
 export class WaterFireElectricEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -353,7 +356,7 @@ export class WaterFireElectricEffect {
         this.pressure = Math.max(0, 1 - t);
         // 충격파 확장 (70% radius in first 20%)
         const shockT = t < 0.2 ? t / 0.2 * 0.7 : 0.7 + (t - 0.2) / 0.8 * 0.3;
-        this.shockwaveR = 15 + (SHOCK_MAX_R - 15) * shockT;
+        this.shockwaveR = 15 + ((SHOCK_MAX_R * this.sizeMul) - 15) * shockT;
         this.shockwaveAlpha = (1 - t) * (1 - t);
 
         if (this.phaseTimer >= P_RELEASE) {
@@ -378,7 +381,7 @@ export class WaterFireElectricEffect {
       const sp = this.steamParticles[i];
       sp.inwardSpeed += 0.025 * dt;
       sp.radius -= sp.inwardSpeed * dt;
-      const accel = 1 + (1 - sp.radius / STEAM_SPAWN_RADIUS) * 2.5;
+      const accel = 1 + (1 - sp.radius / (STEAM_SPAWN_RADIUS * this.sizeMul)) * 2.5;
       sp.angle += sp.angularSpeed * accel * dt;
       if (sp.radius < 6) swapPop(this.steamParticles, i);
     }
@@ -410,7 +413,7 @@ export class WaterFireElectricEffect {
     const angle = Math.random() * Math.PI * 2;
     this.steamParticles.push({
       angle,
-      radius: STEAM_SPAWN_RADIUS * (0.8 + Math.random() * 0.2),
+      radius: (STEAM_SPAWN_RADIUS * this.sizeMul) * (0.8 + Math.random() * 0.2),
       inwardSpeed: 0.25 + Math.random() * 0.45,
       angularSpeed: (0.02 + Math.random() * 0.03) * (Math.random() < 0.5 ? 1 : -1),
       size: 2.8 + Math.random() * 3.5,
@@ -419,7 +422,7 @@ export class WaterFireElectricEffect {
   }
 
   private spawnSpark() {
-    const cloudR = STEAM_SPAWN_RADIUS * (0.3 + (1 - this.pressure) * 0.5);
+    const cloudR = (STEAM_SPAWN_RADIUS * this.sizeMul) * (0.3 + (1 - this.pressure) * 0.5);
     const angle = Math.random() * Math.PI * 2;
     const dist = Math.random() * cloudR;
     this.sparks.push({
@@ -475,7 +478,7 @@ export class WaterFireElectricEffect {
       const px = sx + Math.cos(sp.angle) * sp.radius;
       const py = sy + Math.sin(sp.angle) * sp.radius;
       // 색상: 거리 기반 + 압력 기반 보간
-      const distT = 1 - sp.radius / STEAM_SPAWN_RADIUS;
+      const distT = 1 - sp.radius / (STEAM_SPAWN_RADIUS * this.sizeMul);
       const heatT = Math.min(1, distT * 0.6 + this.pressure * 0.4);
       const color = lerpSteamColor(heatT);
       // 중심 가까울수록 강조
@@ -648,8 +651,8 @@ export class WaterFireElectricEffect {
 
   // ── 엔진 쿼리 ──
   isPressuring(): boolean { return this.active && this._isPressuring; }
-  heatRange(): number { return HEAT_RANGE; }
-  burstRadius(): number { return BURST_RADIUS; }
+  heatRange(): number { return (HEAT_RANGE * this.sizeMul); }
+  burstRadius(): number { return (BURST_RADIUS * this.sizeMul); }
 
   // ── 정리 ──
   stop() {

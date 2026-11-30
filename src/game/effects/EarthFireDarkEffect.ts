@@ -139,6 +139,9 @@ interface BurstParticle {
 }
 
 export class EarthFireDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -214,7 +217,7 @@ export class EarthFireDarkEffect {
         uCenter: [0, 0],
         uStrength: 0,
         uFlashT: 0,
-        uHalfLen: CRACK_HALF_LENGTH,
+        uHalfLen: (CRACK_HALF_LENGTH * this.sizeMul),
         uTime: 0,
         uTexSize: [CANVAS_W, CANVAS_H],
       });
@@ -293,7 +296,7 @@ export class EarthFireDarkEffect {
 
       for (let k = 0; k < BURST_PARTICLES_PER_ARM; k++) {
         const alongT = (Math.random() - 0.5) * 1.85;
-        const along = alongT * CRACK_HALF_LENGTH;
+        const along = alongT * (CRACK_HALF_LENGTH * this.sizeMul);
         const lx = arm.cosA * along;
         const ly = arm.sinA * along;
 
@@ -429,10 +432,10 @@ export class EarthFireDarkEffect {
   /** 4 tip 월드 좌표 */
   installedTips(): Array<{ x: number; y: number }> {
     return [
-      { x: this.installedX - DIAG1_COS * CRACK_HALF_LENGTH, y: this.installedY - DIAG1_SIN * CRACK_HALF_LENGTH },
-      { x: this.installedX + DIAG1_COS * CRACK_HALF_LENGTH, y: this.installedY + DIAG1_SIN * CRACK_HALF_LENGTH },
-      { x: this.installedX - DIAG2_COS * CRACK_HALF_LENGTH, y: this.installedY - DIAG2_SIN * CRACK_HALF_LENGTH },
-      { x: this.installedX + DIAG2_COS * CRACK_HALF_LENGTH, y: this.installedY + DIAG2_SIN * CRACK_HALF_LENGTH },
+      { x: this.installedX - DIAG1_COS * (CRACK_HALF_LENGTH * this.sizeMul), y: this.installedY - DIAG1_SIN * (CRACK_HALF_LENGTH * this.sizeMul) },
+      { x: this.installedX + DIAG1_COS * (CRACK_HALF_LENGTH * this.sizeMul), y: this.installedY + DIAG1_SIN * (CRACK_HALF_LENGTH * this.sizeMul) },
+      { x: this.installedX - DIAG2_COS * (CRACK_HALF_LENGTH * this.sizeMul), y: this.installedY - DIAG2_SIN * (CRACK_HALF_LENGTH * this.sizeMul) },
+      { x: this.installedX + DIAG2_COS * (CRACK_HALF_LENGTH * this.sizeMul), y: this.installedY + DIAG2_SIN * (CRACK_HALF_LENGTH * this.sizeMul) },
     ];
   }
 
@@ -452,22 +455,22 @@ export class EarthFireDarkEffect {
     };
     this._segmentsCache = [
       build(
-        this.installedX - DIAG1_COS * CRACK_HALF_LENGTH,
-        this.installedY - DIAG1_SIN * CRACK_HALF_LENGTH,
-        this.installedX + DIAG1_COS * CRACK_HALF_LENGTH,
-        this.installedY + DIAG1_SIN * CRACK_HALF_LENGTH,
+        this.installedX - DIAG1_COS * (CRACK_HALF_LENGTH * this.sizeMul),
+        this.installedY - DIAG1_SIN * (CRACK_HALF_LENGTH * this.sizeMul),
+        this.installedX + DIAG1_COS * (CRACK_HALF_LENGTH * this.sizeMul),
+        this.installedY + DIAG1_SIN * (CRACK_HALF_LENGTH * this.sizeMul),
       ),
       build(
-        this.installedX - DIAG2_COS * CRACK_HALF_LENGTH,
-        this.installedY - DIAG2_SIN * CRACK_HALF_LENGTH,
-        this.installedX + DIAG2_COS * CRACK_HALF_LENGTH,
-        this.installedY + DIAG2_SIN * CRACK_HALF_LENGTH,
+        this.installedX - DIAG2_COS * (CRACK_HALF_LENGTH * this.sizeMul),
+        this.installedY - DIAG2_SIN * (CRACK_HALF_LENGTH * this.sizeMul),
+        this.installedX + DIAG2_COS * (CRACK_HALF_LENGTH * this.sizeMul),
+        this.installedY + DIAG2_SIN * (CRACK_HALF_LENGTH * this.sizeMul),
       ),
     ];
     return this._segmentsCache;
   }
 
-  pullRange(): number { return PULL_RANGE; }
+  pullRange(): number { return (PULL_RANGE * this.sizeMul); }
   pullLerp(): number { return PULL_LERP; }
   burstHitThreshold(): number { return BURST_HIT_THRESHOLD; }
   burstDamage(): number { return BURST_DAMAGE; }

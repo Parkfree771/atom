@@ -204,6 +204,9 @@ interface Photon {
 }
 
 export class EarthFireLightEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -302,7 +305,7 @@ export class EarthFireLightEffect {
   }
 
   impactsThisFrame(): { x: number; y: number }[] { return this._impacts; }
-  impactRadius(): number { return DAMAGE_RADIUS; }
+  impactRadius(): number { return (DAMAGE_RADIUS * this.sizeMul); }
 
   private pickImpactPoint() {
     const a = Math.random() * Math.PI * 2;
@@ -409,7 +412,7 @@ export class EarthFireLightEffect {
       this.blastStrength = t * 0.7;
     } else if (this.phase === PHASE_DETONATION) {
       const t = this.phaseTimer / PH_DETONATION;
-      this.blastRadius = DET_MAX_RADIUS * Math.sqrt(t);
+      this.blastRadius = (DET_MAX_RADIUS * this.sizeMul) * Math.sqrt(t);
       this.blastStrength = Math.max(0, 1 - t * 0.85);
     } else if (this.phase === PHASE_LINGER) {
       this.blastRadius = 0;
@@ -516,7 +519,7 @@ export class EarthFireLightEffect {
   // ── 광자 spawn (사방 외곽에서 random, 중심으로 lerp) ──
   private spawnPhoton(critical: boolean) {
     const angle = Math.random() * Math.PI * 2;
-    const startR = PHOTON_RADIUS * (0.6 + Math.random() * 0.5);
+    const startR = (PHOTON_RADIUS * this.sizeMul) * (0.6 + Math.random() * 0.5);
     const ox = Math.cos(angle) * startR;
     const oy = Math.sin(angle) * startR;
     // 색: 대비 강한 cyan/sky + amber 혼합 (구의 적/주황 대비 보색)
@@ -856,7 +859,7 @@ export class EarthFireLightEffect {
   private drawMiniShockwave(m: Meteor, mtargetX: number, mtargetY: number) {
     const p = m.shockProgress;
     if (p >= 1) return;
-    const r = (0.4 + p * 0.6) * MINI_SHOCK_R;
+    const r = (0.4 + p * 0.6) * (MINI_SHOCK_R * this.sizeMul);
     const fade = (1 - p) * (1 - p);
 
     this.gfx.lineStyle(5 * (1 - p * 0.3), COL_RED_600, fade * 0.65);

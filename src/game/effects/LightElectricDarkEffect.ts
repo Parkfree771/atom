@@ -127,6 +127,9 @@ interface EnemyRef {
 }
 
 export class LightElectricDarkEffect {
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -340,7 +343,7 @@ export class LightElectricDarkEffect {
 
     // 충전
     if (this.chargeT < 1 && !this._chargeReadyFlag) {
-      this.chargeT += dt / CHARGE_DURATION;
+      this.chargeT += (dt * this.rateMul) / CHARGE_DURATION; // 속도 강화
       if (this.chargeT >= 1) {
         this.chargeT = 1;
         this._chargeReadyFlag = true;

@@ -190,6 +190,9 @@ const lerpStellarCondenseColor = (t: number) => lerpStops(STELLAR_CONDENSE_STOPS
 // ───────────────────────────────────────────────────────────────
 
 export class FireDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private worldContainer: PIXI.Container;
   /** ADD 블렌드 글로우 (충격파, 코어 글로우, 백열 셀 글로우) */
@@ -204,8 +207,10 @@ export class FireDarkEffect {
   active = false;
   /** 폭발 발동 순간 (엔진이 데미지 처리에 사용) */
   burstFiredThisFrame = false;
-  burstRadius = 260;
-  blackholeRadius = 150;
+  private readonly baseBurstRadius = 260;
+  get burstRadius(): number { return this.baseBurstRadius * this.sizeMul; }
+  private readonly baseBlackholeRadius = 150;
+  get blackholeRadius(): number { return this.baseBlackholeRadius * this.sizeMul; }
 
   // 월드/스크린 좌표
   private posX = 0;

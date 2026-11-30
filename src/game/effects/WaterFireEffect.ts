@@ -141,6 +141,9 @@ const lerpCondenseColor = (t: number) => lerpStops(CONDENSE_STOPS, t);
 // ───────────────────────────────────────────────────────────────
 
 export class WaterFireEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   /** ADD 블렌드 글로우 (충격파, 코어 글로우, 백열 셀 글로우) */
   private glowGfx: PIXI.Graphics;
@@ -152,7 +155,8 @@ export class WaterFireEffect {
   active = false;
   /** 폭발 발동 순간 (엔진이 데미지 처리에 사용) */
   burstFiredThisFrame = false;
-  burstRadius = 280;
+  private readonly baseBurstRadius = 280;
+  get burstRadius(): number { return this.baseBurstRadius * this.sizeMul; }
 
   // 페이즈 상태
   private phase: SteamPhase = SteamPhase.CONDENSING;

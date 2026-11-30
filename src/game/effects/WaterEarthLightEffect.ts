@@ -254,6 +254,9 @@ function drawCapsule(
 // ═══════════════════════════════════════════════════════════════
 
 export class WaterEarthLightEffect {
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private container: PIXI.Container;
 
   // ── 레이어 (아래→위) ──
@@ -509,10 +512,10 @@ export class WaterEarthLightEffect {
     this.hitsBuffer = [];
 
     // ── (1) LASER spawn — 꽃에서 발사, 멀리 적 우선 ──
-    this.laserSpawnAcc += (LASER_FIRE_RATE / 60) * dt;
+    this.laserSpawnAcc += ((LASER_FIRE_RATE * this.rateMul) / 60) * dt;
     while (this.laserSpawnAcc >= 1) {
       this.laserSpawnAcc -= 1;
-      this.spawnLaser(enemies);
+      for (let k = 0; k <= this.extraShots; k++) this.spawnLaser(enemies);
     }
     this.updateLaserList(dt, enemies);
 
@@ -631,7 +634,7 @@ export class WaterEarthLightEffect {
 
       // 발사
       this.spawnNeedleFromSpine(i, bestIdx, enemies);
-      this.spineCooldowns[i] = NEEDLE_COOLDOWN_BASE + (Math.random() - 0.5) * NEEDLE_COOLDOWN_VAR * 2;
+      this.spineCooldowns[i] = (NEEDLE_COOLDOWN_BASE + (Math.random() - 0.5) * NEEDLE_COOLDOWN_VAR * 2) / this.rateMul;
     }
   }
 

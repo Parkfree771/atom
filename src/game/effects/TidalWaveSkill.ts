@@ -287,7 +287,7 @@ export class TidalWaveSkill {
 
     // ── 셰이더 uniform 갱신 ──
     if (this.filter) {
-      this.filter.uniforms.uFrontX = w.frontScreenX;
+      this.filter.uniforms.uFrontX = w.frontScreenX + cameraX; // 필터는 전장 좌표
       this.filter.uniforms.uWidth = w.width;
       this.filter.uniforms.uTime = this.time * 0.016;
       this.filter.uniforms.uStrength = w.strength;

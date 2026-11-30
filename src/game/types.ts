@@ -388,6 +388,13 @@ export const ENEMY_SPEED_SCALE = 0.7;
 export const ENEMY_TO_ELEMENT: Partial<Record<EnemyType, ElementType>> = {
   fire: '불', water: '물', earth: '흙', light: '빛', electric: '전기', dark: '암흑',
 };
+/**
+ * 원소 적을 잡았을 때 원소가 실제로 떨어질 확률. 조합이 쉽게 완성되지 않게 —
+ * 빛은 드물게, 암흑은 훨씬 드물게. (등장 빈도는 spawner.ts 의 가중치)
+ */
+export const ELEMENT_DROP_CHANCE: Record<ElementType, number> = {
+  '물': 0.5, '불': 0.5, '흙': 0.5, '전기': 0.5, '빛': 0.35, '암흑': 0.2,
+};
 /** 잡은 자리에 설치물로 깔리는 원소 (나머지는 나에게 날아와 조합) */
 export const INSTALL_SEED_ELEMENTS: ElementType[] = ['암흑', '흙'];
 

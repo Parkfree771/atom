@@ -185,6 +185,9 @@ interface AbsorbP {
 }
 
 export class WaterEarthDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;       // 흡수 파티클 전용
   private mesh: PIXI.Mesh | null = null;
@@ -264,29 +267,29 @@ export class WaterEarthDarkEffect {
   galaxyCenter(): { x: number; y: number } {
     return { x: this.centerX, y: this.centerY };
   }
-  pullRadius(): number { return PULL_RADIUS; }
-  killRadius(): number { return KILL_RADIUS; }
+  pullRadius(): number { return (PULL_RADIUS * this.sizeMul); }
+  killRadius(): number { return (KILL_RADIUS * this.sizeMul); }
   gravityRadius(): number { return GRAVITY_RADIUS; }
   /** 거리에 따른 흡인 lerp — 영역 안 강함 + 영역 밖 약한 중력 */
   pullLerpAt(dist: number): number {
     if (dist >= GRAVITY_RADIUS) return 0;
-    if (dist < PULL_RADIUS) {
+    if (dist < (PULL_RADIUS * this.sizeMul)) {
       // 강한 흡인 (영역 안): 가까울수록 강함
-      const t = 1 - dist / PULL_RADIUS;
+      const t = 1 - dist / (PULL_RADIUS * this.sizeMul);
       return PULL_LERP_BASE + t * t * (PULL_LERP_INNER - PULL_LERP_BASE);
     }
-    // 영역 밖 약한 중력: PULL_RADIUS → GRAVITY_RADIUS 거리 비례
-    const t = 1 - (dist - PULL_RADIUS) / (GRAVITY_RADIUS - PULL_RADIUS);
+    // 영역 밖 약한 중력: (PULL_RADIUS * this.sizeMul) → GRAVITY_RADIUS 거리 비례
+    const t = 1 - (dist - (PULL_RADIUS * this.sizeMul)) / (GRAVITY_RADIUS - (PULL_RADIUS * this.sizeMul));
     return GRAVITY_LERP_MAX * t * t;
   }
   /** 거리에 따른 swirl 회전 — 영역 안 강한 회전 + 외곽 약한 swirl */
   swirlRateAt(dist: number): number {
     if (dist >= GRAVITY_RADIUS) return 0;
-    if (dist < PULL_RADIUS) {
-      const t = 1 - dist / PULL_RADIUS;
+    if (dist < (PULL_RADIUS * this.sizeMul)) {
+      const t = 1 - dist / (PULL_RADIUS * this.sizeMul);
       return SWIRL_RATE_BASE + t * t * (SWIRL_RATE_INNER - SWIRL_RATE_BASE);
     }
-    const t = 1 - (dist - PULL_RADIUS) / (GRAVITY_RADIUS - PULL_RADIUS);
+    const t = 1 - (dist - (PULL_RADIUS * this.sizeMul)) / (GRAVITY_RADIUS - (PULL_RADIUS * this.sizeMul));
     return GRAVITY_SWIRL_MAX * t * t;
   }
   spawnAbsorbBurst(wx: number, wy: number) {

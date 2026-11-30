@@ -74,6 +74,9 @@ export class WaterLightEffect {
   private phase: PrismPhase = PrismPhase.CHARGING;
   private phaseTimer = 0;
   private readonly CHARGE_DURATION = 90;
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private readonly BEAM_DURATION = 50;
 
   // 빔 사양
@@ -147,6 +150,7 @@ export class WaterLightEffect {
     this.phaseTimer += dt;
 
     if (this.phase === PrismPhase.CHARGING) {
+      this.phaseTimer += dt * (this.rateMul - 1); // 속도 강화: 충전만 빨라짐
       this.updateCharging(dt);
       if (this.phaseTimer >= this.CHARGE_DURATION) {
         this.phase = PrismPhase.BEAM;

@@ -90,6 +90,9 @@ const enum SupernovaPhase {
 }
 
 export class LightDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   /** ADD 블렌드 (글로우, 충격파, 폭발 셀 글로우, 충돌 스파크 글로우) */
   private glowGfx: PIXI.Graphics;
@@ -113,7 +116,8 @@ export class LightDarkEffect {
 
   // 폭발 발동 (엔진 통신)
   supernovaFiredThisFrame = false;
-  readonly burstRadius = 350;
+  private readonly baseBurstRadius = 350;
+  get burstRadius(): number { return this.baseBurstRadius * this.sizeMul; }
 
   // 사방 빔 16발 (22.5° 간격, 360° 전체)
   static readonly BEAM_ANGLES: number[] = (() => {

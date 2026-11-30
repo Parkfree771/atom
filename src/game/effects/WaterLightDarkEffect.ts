@@ -224,6 +224,9 @@ function getCircleTexture(): PIXI.Texture {
 }
 
 export class WaterLightDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -463,7 +466,7 @@ export class WaterLightDarkEffect {
         this._isConverging = false;
 
         // 조석 충격파 확장
-        this.tidalWaveR = DISK_RADIUS + (TIDAL_WAVE_MAX_R - DISK_RADIUS) * t;
+        this.tidalWaveR = DISK_RADIUS + ((TIDAL_WAVE_MAX_R * this.sizeMul) - DISK_RADIUS) * t;
         this.tidalWaveAlpha = (1 - t) * (1 - t); // 제곱 감쇠
 
         if (this.phaseTimer >= P_CORONA_BURST) {
@@ -515,7 +518,7 @@ export class WaterLightDarkEffect {
     const colors = [COL_B400, COL_B500, COL_B600, COL_S400, COL_S500];
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const radius = CONVERGE_RANGE * (0.82 + Math.random() * 0.18);
+      const radius = (CONVERGE_RANGE * this.sizeMul) * (0.82 + Math.random() * 0.18);
       this.tidalParticles.push({
         angle,
         radius,
@@ -535,7 +538,7 @@ export class WaterLightDarkEffect {
       p.life += dt;
       // 나선 흡입 (반경 감소 + 회전 가속)
       p.radius -= p.inwardSpeed * dt;
-      const accel = 1 + (1 - p.radius / CONVERGE_RANGE) * 2; // 안쪽일수록 빠른 회전
+      const accel = 1 + (1 - p.radius / (CONVERGE_RANGE * this.sizeMul)) * 2; // 안쪽일수록 빠른 회전
       p.angle += p.angularSpeed * accel * dt;
       // 소멸: 중심 도달 or 수명 초과
       if (p.radius < 8 || p.life >= p.maxLife) {
@@ -832,8 +835,8 @@ export class WaterLightDarkEffect {
   isConverging(): boolean { return this.active && this._isConverging; }
   convergeLerp(): number { return this._convergeLerp; }
   convergeCenter(): { x: number; y: number } { return { x: this.posX, y: this.posY }; }
-  convergeRange(): number { return CONVERGE_RANGE; }
-  burstRadius(): number { return BURST_RADIUS; }
+  convergeRange(): number { return (CONVERGE_RANGE * this.sizeMul); }
+  burstRadius(): number { return (BURST_RADIUS * this.sizeMul); }
 
   // ── 정리 ──
   stop() {

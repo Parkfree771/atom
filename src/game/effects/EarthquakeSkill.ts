@@ -642,12 +642,10 @@ export class EarthquakeSkill {
 
     // ── 7) uniform 주입 ──
     if (this.filter) {
-      const screenCx = rt.centerWX - cameraX;
-      const screenCy = rt.centerWY - cameraY;
       this.filter.uniforms.uTime = this.time * 0.016;
       this.filter.uniforms.uTremor = rt.tremor;
       this.filter.uniforms.uPulse = rt.pulse;
-      this.filter.uniforms.uCenter = [screenCx, screenCy];
+      this.filter.uniforms.uCenter = [rt.centerWX, rt.centerWY]; // 필터는 전장 좌표
       this.filter.uniforms.uZoneR = rt.zoneR;
       this.filter.uniforms.uZoneStr = rt.zoneStr;
     }

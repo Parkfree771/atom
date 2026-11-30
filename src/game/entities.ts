@@ -106,6 +106,9 @@ export function spawnEnemy(pool: EnemyState[], type: EnemyType, playerX: number,
 const SEPARATION_CELL = 40;
 const SEPARATION_MIN_DIST = 20; // 중심점 간 최소 거리 (이보다 가까우면 서로 민다)
 const SEPARATION_STRENGTH = 0.5; // 1.0이면 완전 분리, 0.5면 겹침 일부 허용
+// 블랙홀·토네이도·벽 앞처럼 수백 마리가 한 점에 뭉치면 이웃 비교가 n²로 폭증한다.
+// 이웃은 이만큼만 살펴본다 (뭉친 상태에선 이 정도로도 밀어내는 힘이 충분).
+const SEPARATION_MAX_NEIGHBORS = 16;
 
 // hot path 재사용 버퍼 — 프레임당 수백 적이라 새 Map 할당 최소화
 const _sepGrid: Map<number, number[]> = new Map();
@@ -166,8 +169,10 @@ export function updateEnemies(enemies: EnemyState[], playerX: number, playerY: n
     // 분리 푸시 계산 (주변 3×3 셀 탐색)
     let pushX = 0;
     let pushY = 0;
+    let checked = 0;
     const cx = Math.floor(e.x / cell);
     const cy = Math.floor(e.y / cell);
+    neighbors:
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
         const bucket = _sepGrid.get(_cellKey(cx + ox, cy + oy));
@@ -180,6 +185,7 @@ export function updateEnemies(enemies: EnemyState[], playerX: number, playerY: n
           const ddy = e.y - other.y;
           const dsq = ddx * ddx + ddy * ddy;
           if (dsq > SEPARATION_MIN_DIST * SEPARATION_MIN_DIST) continue;
+          if (++checked > SEPARATION_MAX_NEIGHBORS) break neighbors;
           const d = Math.sqrt(dsq);
           if (d < 0.01) {
             // 완전 겹침 — 임의 방향으로 살짝 밀기

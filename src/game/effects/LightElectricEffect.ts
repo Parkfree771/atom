@@ -49,6 +49,9 @@ export class LightElectricEffect {
   private phase: PrismPhase = PrismPhase.CHARGING;
   private phaseTimer = 0;
   private readonly CHARGE_DURATION = 80;
+  /** 무기 강화: 속도(충전/발사 간격 ÷ rateMul) · 탄수(발수 +extraShots). EffectManager.setFireBuff 가 매 프레임 넣는다 */
+  rateMul = 1;
+  extraShots = 0;
   private readonly FIRE_DURATION = 50;
 
   // 엔진 통신: 차징 완료 시 true → 엔진이 체인 타겟 찾아서 fireChain() 호출
@@ -162,6 +165,7 @@ export class LightElectricEffect {
     this.phaseTimer += dt;
 
     if (this.phase === PrismPhase.CHARGING) {
+      this.phaseTimer += dt * (this.rateMul - 1); // 속도 강화: 충전만 빨라짐
       this.updateCharging(dt);
       if (this.phaseTimer >= this.CHARGE_DURATION) {
         this.phase = PrismPhase.FIRING;

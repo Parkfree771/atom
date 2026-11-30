@@ -146,6 +146,9 @@ const lerpCrackColor = (t: number) => lerpStops(CRACK_STOPS, t);
 // ───────────────────────────────────────────────────────────────
 
 export class EarthFireEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private glowGfx: PIXI.Graphics;
   private cellGfx: PIXI.Graphics;
@@ -223,8 +226,8 @@ export class EarthFireEffect {
       const cfg = this.RING_CONFIGS[i];
       const ring: Ring = {
         ringIdx: i,
-        radius: cfg.radius,
-        ringWidth: cfg.ringWidth,
+        radius: cfg.radius * this.sizeMul,
+        ringWidth: cfg.ringWidth * this.sizeMul,
         burstDelay: cfg.burstDelay,
         scale: cfg.scale,
         burstFired: false,

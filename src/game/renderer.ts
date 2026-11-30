@@ -32,12 +32,15 @@ export function createGameGraphics(stage: PIXI.Container) {
   return { worldContainer, uiContainer, groundLayer, entityLayer, effectLayer, particleLayer, playerLayer, overlayLayer };
 }
 
-export function drawGround(g: PIXI.Graphics, _isDark: boolean) {
+/** 어두운 배경 (테스트 패널에서만 켬 — 게임은 흰 배경) */
+export const GROUND_DARK_BG = 0x0F172A;
+
+export function drawGround(g: PIXI.Graphics, isDark: boolean) {
   g.clear();
-  // 흰색 계열 배경 + 연한 회색 격자
-  const bgColor = 0xFAFBFC;
-  const gridMinor = 0xE5E9EF;
-  const gridMajor = 0xCBD2DB;
+  // 흰색 계열 배경 + 연한 회색 격자 (isDark면 남색 배경 + 어두운 격자)
+  const bgColor = isDark ? GROUND_DARK_BG : 0xFAFBFC;
+  const gridMinor = isDark ? 0x1E293B : 0xE5E9EF;
+  const gridMajor = isDark ? 0x334155 : 0xCBD2DB;
   g.beginFill(bgColor);
   g.drawRect(0, 0, WORLD_W, WORLD_H);
   g.endFill();

@@ -132,6 +132,9 @@ interface ExpansionParticle {
 }
 
 export class FireLightDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private gfx: PIXI.Graphics;
   private glowGfx: PIXI.Graphics;
@@ -272,9 +275,9 @@ export class FireLightDarkEffect {
     switch (this.phase) {
       case PHASE_CONVERGE: {
         const t = this.phaseTimer / P_CONVERGE;
-        // GLSL 중력 렌즈: uStrength 0 → -1, uRadius 0 → MAX_RADIUS
+        // GLSL 중력 렌즈: uStrength 0 → -1, uRadius 0 → (MAX_RADIUS * this.sizeMul)
         this.uStrength = -t;
-        this.uRadius = MAX_RADIUS * t;
+        this.uRadius = (MAX_RADIUS * this.sizeMul) * t;
         this.coreRadius = 3 + t * 5; // 3 → 8
         // 수렴 입자 spawn (매 프레임 2~3개)
         if (this.convergeParticles.length < 100 && this.phaseTimer % 2 < 1) {
@@ -284,7 +287,7 @@ export class FireLightDarkEffect {
           this.phase = PHASE_SILENCE;
           this.phaseTimer = 0;
           this.uStrength = -1.0;
-          this.uRadius = MAX_RADIUS;
+          this.uRadius = (MAX_RADIUS * this.sizeMul);
         }
         break;
       }
@@ -293,7 +296,7 @@ export class FireLightDarkEffect {
         const t = this.phaseTimer / P_SILENCE;
         this.coreRadius = 8 + t * 12;
         this.uStrength = -1.0;
-        this.uRadius = MAX_RADIUS;
+        this.uRadius = (MAX_RADIUS * this.sizeMul);
         if (this.phaseTimer >= P_SILENCE) {
           this.phase = PHASE_FLASH;
           this.phaseTimer = 0;
@@ -305,7 +308,7 @@ export class FireLightDarkEffect {
         const t = this.phaseTimer / P_FLASH;
         this.coreRadius = 20 + t * 100;
         this.uStrength = -1.0 + t; // -1 → 0
-        this.uRadius = MAX_RADIUS * (1 - t);
+        this.uRadius = (MAX_RADIUS * this.sizeMul) * (1 - t);
         if (this.phaseTimer >= P_FLASH) {
           this.phase = PHASE_EXPLODE;
           this.phaseTimer = 0;
@@ -317,16 +320,16 @@ export class FireLightDarkEffect {
         break;
       }
       case PHASE_EXPLODE: {
-        // 폭발: uStrength 0 → +1 (확장 반전), uRadius 0 → MAX_RADIUS
+        // 폭발: uStrength 0 → +1 (확장 반전), uRadius 0 → (MAX_RADIUS * this.sizeMul)
         const t = this.phaseTimer / P_EXPLODE;
         this.uStrength = t;
-        this.uRadius = MAX_RADIUS * t;
+        this.uRadius = (MAX_RADIUS * this.sizeMul) * t;
         this.coreRadius = 20 * (1 - t); // 20 → 0
         if (this.phaseTimer >= P_EXPLODE) {
           this.phase = PHASE_EXPAND;
           this.phaseTimer = 0;
           this.uStrength = 1.0;
-          this.uRadius = MAX_RADIUS;
+          this.uRadius = (MAX_RADIUS * this.sizeMul);
           this.spawnExpansionParticles();
         }
         break;
@@ -335,7 +338,7 @@ export class FireLightDarkEffect {
         // 팽창: uStrength 1 → 0.3
         const t = this.phaseTimer / P_EXPAND;
         this.uStrength = 1.0 - t * 0.7;
-        this.uRadius = MAX_RADIUS;
+        this.uRadius = (MAX_RADIUS * this.sizeMul);
         this.coreRadius = 0;
         if (this.phaseTimer >= P_EXPAND) {
           this.phase = PHASE_LINGER;
@@ -347,7 +350,7 @@ export class FireLightDarkEffect {
         // 잔류: uStrength 0.3 → 0
         const t = this.phaseTimer / P_LINGER;
         this.uStrength = 0.3 * (1 - t);
-        this.uRadius = MAX_RADIUS * (1 - t * 0.5);
+        this.uRadius = (MAX_RADIUS * this.sizeMul) * (1 - t * 0.5);
         if (this.phaseTimer >= P_LINGER) {
           this.phase = PHASE_COOLDOWN;
           this.phaseTimer = 0;
@@ -394,7 +397,7 @@ export class FireLightDarkEffect {
     ];
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const spawnR = MAX_RADIUS * (0.85 + Math.random() * 0.15); // 380 ~ 400
+      const spawnR = (MAX_RADIUS * this.sizeMul) * (0.85 + Math.random() * 0.15); // 380 ~ 400
       this.convergeParticles.push({
         angle,
         radius: spawnR,
@@ -584,7 +587,7 @@ export class FireLightDarkEffect {
       const x = this.screenX + Math.cos(p.angle) * p.radius;
       const y = this.screenY + Math.sin(p.angle) * p.radius;
       // 중심에 가까울수록 강조
-      const proximity = 1 - p.radius / MAX_RADIUS;
+      const proximity = 1 - p.radius / (MAX_RADIUS * this.sizeMul);
       const alpha = 0.35 + proximity * 0.55;
       const sz = p.size * (0.8 + proximity * 0.4);
 
@@ -830,7 +833,7 @@ export class FireLightDarkEffect {
 
   /** 폭발 반경 (엔진 데미지 판정용) */
   explosionRadius(): number {
-    return MAX_RADIUS;
+    return (MAX_RADIUS * this.sizeMul);
   }
 
   /** CONVERGE 페이즈인가 (엔진 DoT 틱용) */

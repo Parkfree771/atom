@@ -155,6 +155,9 @@ interface Shockwave {
 // ───────────────────────────────────────────────────────────────
 
 export class ElectricDarkEffect {
+  /** 무기 크기 강화 배율 (장판 범위·연출 ×sizeMul). EffectManager.setSizeMul 이 매 프레임 넣는다 */
+  sizeMul = 1;
+
   private container: PIXI.Container;
   private worldContainer: PIXI.Container;
   /** ADD 블렌드 (글로우, 자기력선 외곽, 폭발 셀 글로우, 충격파) */
@@ -172,8 +175,11 @@ export class ElectricDarkEffect {
   /** 잠긴 폭발 위치들 (월드 좌표) — engine이 데미지/넉백 처리 시 사용 */
   lockedBurstPositions: Array<{ x: number; y: number }> = [];
 
-  readonly fieldRadius = 180;
-  readonly burstRadiusEach = 80;
+  private readonly baseFieldRadius = 180;
+
+  get fieldRadius(): number { return this.baseFieldRadius * this.sizeMul; }
+  private readonly baseBurstRadiusEach = 80;
+  get burstRadiusEach(): number { return this.baseBurstRadiusEach * this.sizeMul; }
 
   // 월드/스크린 좌표
   private posX = 0;

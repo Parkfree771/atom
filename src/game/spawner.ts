@@ -41,23 +41,24 @@ function getBatchSize(state: GameState): number {
 interface TypeWeight { type: EnemyType; weight: number; }
 
 function getSpawnTable(wave: number): TypeWeight[] {
-  // 원소 적은 처음부터 섞여 나온다 (잡아서 깔고/먹는 게 핵심 재미).
+  // 원소 적은 처음부터 섞여 나오지만 드물다 — 조합이 쉽게 완성되면 안 된다.
+  // 빛은 더 드물고, 암흑은 훨씬 드물다. (잡았을 때 떨어질 확률은 types.ts ELEMENT_DROP_CHANCE)
   const t: TypeWeight[] = [
     { type: 'grunt', weight: 10 },
     { type: 'runner', weight: 3 },
-    { type: 'fire', weight: 0.6 },
-    { type: 'water', weight: 0.6 },
-    { type: 'electric', weight: 0.6 },
-    { type: 'light', weight: 0.6 },
-    { type: 'dark', weight: 0.6 },
-    { type: 'earth', weight: 0.6 },
-    { type: 'wood', weight: 0.6 },
+    { type: 'fire', weight: 0.3 },
+    { type: 'water', weight: 0.3 },
+    { type: 'electric', weight: 0.3 },
+    { type: 'earth', weight: 0.3 },
+    { type: 'light', weight: 0.2 },
+    { type: 'dark', weight: 0.06 },
+    { type: 'wood', weight: 0.5 },
   ];
   if (wave >= 3) t.push({ type: 'tank', weight: 1 + Math.min(3, wave * 0.2) });
   return t;
 }
 
-function pickEnemyType(wave: number): EnemyType {
+export function pickEnemyType(wave: number): EnemyType {
   const table = getSpawnTable(wave);
   const total = table.reduce((s, t) => s + t.weight, 0);
   let r = Math.random() * total;
